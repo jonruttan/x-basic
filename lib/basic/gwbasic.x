@@ -152,22 +152,25 @@
 
 ; A variable is VALTYP, the name's first two characters (the second 0 when
 ; there is none), the count of those past them and each of those with its
-; top bit set, then VALTYP bytes of value.  An array's header is the same,
-; then the length of what follows it, the count of its dimensions and each
-; one's size, low byte first.
+; top bit set, then VALTYP bytes of value.  A function's is the same with
+; the first character's top bit set (GETFNM), the first word of its value
+; where its DEF's formula is.  An array's header is the same, then the
+; length of what follows it, the count of its dimensions and each one's
+; size, low byte first.
+(def %gw-header
+  (fn (_ base type top)
+    (let ((n (Str8 length base)))
+      (pair type
+        (pair (int| (str-byte-ref base 0) top)
+          (pair (if (int< 1 n) (str-byte-ref base 1) 0)
+            (pair (if (int< 2 n) (int- n 2) 0)
+              (List map (fn (_ i) (int| (str-byte-ref base i) 128)) (List range 2 n)))))))))
+
 (def %gw-layout
   (Dict from-plist
     (list
-      (lit var-header)
-        (fn (_ base type)
-          (let ((n (Str8 length base)))
-            (pair type
-              (pair (str-byte-ref base 0)
-                (pair (if (int< 1 n) (str-byte-ref base 1) 0)
-                  (pair (if (int< 2 n) (int- n 2) 0)
-                    (List map (fn (_ i) (int| (str-byte-ref base i) 128)) (List range 2 n))))))))
-      ; DEF FN's entries are not kept here yet
-      (lit fn-header) ()
+      (lit var-header) (fn (_ base type) (%gw-header base type 0))
+      (lit fn-header) (fn (_ base type) (%gw-header base type 128))
       (lit value-size) (fn (_ type) type)
       (lit element-size) (fn (_ type) type)
       (lit header-length) (fn (_ peek a) (int+ 4 (peek (int+ a 3))))
@@ -239,6 +242,9 @@
       (lit prefix-words) (list "FN" "USR")
       ; GO and blanks before TO or SUB, as CRUNCH's GOSTEX check reads them
       (lit go-words) #t
+      ; DEF FN takes parameters, none or more, and FN keeps their values in
+      ; a block of PRMSIZ bytes (GWDATA.ASM), not in the variables
+      (lit fn-block) 100
       ; RND with no argument is RND(1); ERR and ERL take none
       (lit bare-calls) (list "RND" "ERR" "ERL")
       ; CRUNCH puts a colon before ELSE
