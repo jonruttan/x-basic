@@ -119,6 +119,14 @@ way (`lib/basic/gwbasic.x`), run by the same machine with
   between needing an ELSE of its own), `WHILE` and `WEND`, `DEFINT`,
   `DEFSNG`, `DEFDBL` and `DEFSTR` (set back by `CLEAR` and `RUN`),
   `SWAP`, `ERASE` and `OPTION BASE`.
+- **Functions.** `DEF FN` as GWEVAL.ASM runs it: parameters, none or
+  more and of any type, each argument made its parameter's type and the
+  answer the function's. While the formula runs the parameters are in a
+  block of 100 bytes (PRMSIZ) apart from the variables, so a function it
+  calls sees the variables, not them. DEF makes the function's entry and
+  each parameter's among the variables. A function with no parameters
+  given arguments is a `Syntax error` here, where the 8086 leaves them to
+  the statement.
 - **Strings.** `HEX$` and `OCT$` of a word from -32768 to 65535 (FRQINT),
   `INSTR` with or without its start, `SPACE$` and `STRING$`, as
   BISTRS.ASM makes them. The `MID$` statement replaces a string's bytes
@@ -142,7 +150,7 @@ way (`lib/basic/gwbasic.x`), run by the same machine with
 
 Those it does not run, and the words the KIM runs that mean another thing
 here (`SAVE`, `LOAD`, `GET`, `WAIT`), print `SAVE is not in x-basic yet`.
-Not yet: DEF FN's memory entries, LIST of the
+Not yet: LIST of the
 crunched text, and the line editor after a syntax error.
 
 A

@@ -126,8 +126,11 @@
     ; each array by name and type: (BOUNDS OFFSET), OFFSET its header's
     ; from ARYTAB
     (m set! (lit arrays) (Dict make))
-    ; DEF's functions, by name: (ARG FORMULA INDEX), INDEX the DEF's line
+    ; DEF's functions, by name: (ARG FORMULA INDEX), INDEX the DEF's line,
+    ; ARG the list of parameters where the dialect keeps a block of them
     (m set! (lit fns) (Dict make))
+    ; the running function's parameters, (KEY . VALUE) each (PARM1)
+    (m set! (lit frame) ())
     (m set! (lit stack) ())
     (m set! (lit cont) ())
     ; each letter's type for a name with no sign (DEFTBL), and the lowest
@@ -460,9 +463,12 @@
   (fn (_ m target)
     (let ((name (List second target)))
       (if (eq? (first target) (lit var))
-        (if (%bx-string-name? m name)
-          (let ((a (%bx-var-at m name))) (if (null? a) (%bx-text ()) (%bx-string-at m a)))
-          (%bx-number-of m name))
+        (let ((p (%bx-param m name)))
+          (match
+            ((not (null? p)) (rest p))
+            ((%bx-string-name? m name)
+              (let ((a (%bx-var-at m name))) (if (null? a) (%bx-text ()) (%bx-string-at m a))))
+            (#t (%bx-number-of m name))))
         (let ((args (List map (fn (_ e) (%bx-eval m e)) (List third target))))
           (let ((a (%bx-array m name (List length args))))
             (let ((at (%bx-element-at m name a (%bx-slot m a args))))
@@ -767,7 +773,18 @@
 ; FN NAME of the argument E (FNDOER): the argument taken, ?UF when NAME has
 ; no DEF, then the formula read with its argument's variable set to it,
 ; and the variable's value put back
+; The size of the dialect's parameter block, or nil where FN sets the
+; argument's variable
+(def %bx-fn-block-size
+  (fn (_ m) ((m get (lit dialect)) get-or () (lit fn-block))))
+
 (def %bx-fn
+  (fn (_ m name e)
+    (if (null? (%bx-fn-block-size m)) (%bx-fn-var m name e) (%bx-fn-block m name e))))
+
+; FN as the 6502's FNDOER runs it: the argument's variable set to the
+; argument for the call, then put back
+(def %bx-fn-var
   (fn (_ m name e)
     (when (%bx-string-name? m name) (%bx-fail "TM"))
     ; GETFNM finds the function's entry, or makes one, before the argument
@@ -787,14 +804,73 @@
             (%bx-number-set! m var old)
             v))))))
 
+; The formula of the function D, (PARAMS FORMULA INDEX), read where its DEF
+; is, so its string constants are the DEF line's
+(def %bx-formula
+  (fn (_ m d)
+    (if (eq? (List second d) (lit bad)) (%bx-fail "SN")
+      (let ((here (m get (lit index))))
+        (m set! (lit index) (List third d))
+        (let ((v (%bx-eval m (List second d))))
+          (m set! (lit index) here)
+          v)))))
+
+; FN as the 8086's FNDOER runs it.  Its entry found or made, ?UF with no
+; DEF; then each parameter's variable found or made and its argument read
+; and made the parameter's type, ?SN when the arguments and the parameters
+; do not end together.  The parameters, VALTYP, name and value each, go in
+; a block (PARM2) no bigger than the dialect's fn-block, ?FC else, which
+; is the one the formula's names are looked for in first (PARM1) while it
+; runs; the answer is made the function's type.
+(def %bx-fn-block
+  (fn (_ m name args)
+    (%bx-fn-at! m name)
+    (let ((d ((m get (lit fns)) get-or () name)))
+      (when (null? d) (%bx-fail "UF"))
+      (let ((params (first d)))
+        (when (and (null? params) (not (null? args))) (%bx-fail "SN"))
+        (when (and (not (null? params)) (null? args)) (%bx-fail "SN"))
+        (let ((go (fn (self ps as acc)
+                    (if (or (null? ps) (null? as)) (pair (List reverse acc) (pair ps as))
+                      (let ((p (first ps)))
+                        (when (null? (%bx-param m p)) (%bx-var-at! m p))
+                        (self (rest ps) (rest as) (pair (pair p (%bx-fit m p (%bx-eval m (first as)))) acc)))))))
+          (let ((got (go params args ())))
+            (unless (null? (rest (rest got))) (%bx-fail "SN"))
+            (let ((size (List fold
+                          (fn (_ n pv)
+                            (int+ n (int+ (List length (%bx-header m (first pv)))
+                                          ((%bx-layout m (lit value-size)) (%bx-type m (first pv))))))
+                          0 (first got))))
+              (unless (int< size (%bx-fn-block-size m)) (%bx-fail "FC")))
+            (unless (null? (first (rest got))) (%bx-fail "SN"))
+            (let ((outer (m get (lit frame))))
+              (m set! (lit frame)
+                (List map (fn (_ pv) (pair (%bx-key m (first pv)) (rest pv))) (first got)))
+              (let ((v (%bx-formula m d)))
+                (m set! (lit frame) outer)
+                (%bx-fit m name v)))))))))
+
+; The parameter NAME's (KEY . VALUE) in the running function's block, or nil
+(def %bx-param
+  (fn (_ m name)
+    (let ((frame (m get (lit frame))))
+      (if (null? frame) ()
+        (let ((key (%bx-key m name))) (List find (fn (_ p) (str=? (first p) key)) frame))))))
+
 ; Where the function NAME's entry is, made when it has none (GETFNM), or
 ; nil where the layout keeps no entry for a function
 (def %bx-fn-at!
   (fn (_ m name)
-    (let ((header (%bx-layout m (lit fn-header))))
+    (let ((header (%bx-fn-header m name)))
       (if (null? header) ()
-        (mem-var! (%bx-mem m) (header (%bx-base name) (%bx-type m name))
-                  ((%bx-layout m (lit value-size)) (%bx-type m name)))))))
+        (mem-var! (%bx-mem m) header ((%bx-layout m (lit value-size)) (%bx-type m name)))))))
+
+; The function NAME's header, as the layout writes it, or nil
+(def %bx-fn-header
+  (fn (_ m name)
+    (let ((header (%bx-layout m (lit fn-header))))
+      (if (null? header) () (header (%bx-base name) (%bx-type m name))))))
 
 ; A string constant: in a line of the program, where it is in the line's
 ; text; typed at the prompt, text that STRLIT copies when it is used
@@ -1201,6 +1277,23 @@
 ; pushes, is left zero.  A layout with no function entries keeps the
 ; definition only.
 (def %bx-def
+  (fn (_ m st)
+    (if (null? (%bx-fn-block-size m)) (%bx-def-var m st) (%bx-def-block m st))))
+
+; DEF FN as the 8086 runs it: the function's entry found or made, ?ID typed
+; at the prompt, the first word of its value the formula's place in the
+; text (here the line's text), then each parameter's entry found or made
+; (SCNLIS)
+(def %bx-def-block
+  (fn (_ m st)
+    (let ((name (List second st)) (e (%bx-fn-at! m (List second st))))
+      (when (null? (m get (lit line))) (%bx-fail "ID"))
+      (mem-word! (%bx-mem m) (int+ e (List length (%bx-fn-header m name)))
+                 (%bx-line-text m (m get (lit index))))
+      (List for-each (fn (_ p) (%bx-var-at! m p)) (List third st))
+      ((m get (lit fns)) set! name (list (List third st) (List ref 3 st) (m get (lit index)))))))
+
+(def %bx-def-var
   (fn (_ m st)
     (let ((name (List second st)) (arg (List third st)))
       (let ((e (%bx-fn-at! m name)))
@@ -1640,6 +1733,8 @@
           (m set! (lit erl) (if (null? n) 65535 n))
           (m set! (lit err-at) at)
           (m set! (lit in-error) #t)
+          ; STKERR: no function is running
+          (m set! (lit frame) ())
           (%bx-goto m (m get-or () (lit on-error))))))))
 
 ; The position after line INDEX; past the program's last line while an
@@ -1716,11 +1811,13 @@
     (guard (e (if (List includes? (Err label e) %bx-stops) e (error e)))
       (thunk))))
 
-; The error R printed as the dialect prints it, the stack emptied
+; The error R printed as the dialect prints it, the stack emptied and no
+; function running
 (def %bx-report
   (fn (_ m r)
     (m set! (lit stack) ())
     (m set! (lit cont) ())
+    (m set! (lit frame) ())
     (m set! (lit in-error) #f)
     (%bx-fresh m)
     (let ((label (Err label r)))

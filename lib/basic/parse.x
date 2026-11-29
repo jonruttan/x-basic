@@ -206,11 +206,19 @@
             (pair (first got) (%bp-expect-c (rest got) ")"))))
         ((or (%bp-digit? (%bp-byte ts)) (%bp-c? ts ".") (%bp-c? ts "&")) (%bp-number d ts))
         ((%bp-name? ts) (%bp-target d ts))
-        ; FN, a name, and its argument in parentheses (FNDOER)
+        ; FN, a name, and its argument in parentheses (FNDOER); where the
+        ; dialect keeps a parameter block, its arguments or none: (fn NAME
+        ; ARGS), ARGS nil with no parentheses
         ((%bp-kw? ts "FN")
           (let ((name (%bp-name d (rest ts))))
-            (let ((got (basic-parse-expr d (%bp-expect-c (rest name) "("))))
-              (pair (list (lit fn) (first name) (first got)) (%bp-expect-c (rest got) ")")))))
+            (match
+              ((null? (d get-or () (lit fn-block)))
+                (let ((got (basic-parse-expr d (%bp-expect-c (rest name) "("))))
+                  (pair (list (lit fn) (first name) (first got)) (%bp-expect-c (rest got) ")"))))
+              ((%bp-c? (rest name) "(")
+                (let ((args (%bp-args d (rest (rest name)))))
+                  (pair (list (lit fn) (first name) (first args)) (rest args))))
+              (#t (pair (list (lit fn) (first name) ()) (rest name))))))
         ; a function the dialect lets go without its argument, as RND is
         ((and (eq? (first t) (lit kw)) (not (%bp-c? (rest ts) "("))
               (List find (fn (_ w) (str=? w (List second t))) (d get-or () (lit bare-calls))))
@@ -546,14 +554,37 @@
       (let ((got (basic-parse-expr d ts)))
         (if (null? (rest got)) (first got) (lit bad))))))
 
-; DEF FN NAME(ARG)=FORMULA: (def NAME ARG FORMULA)
+; The parameters of a DEF, read from after its "(" to the ")" (SCNLIS):
+; (NAMES . REST)
+(def %bp-params
+  (fn (_ d ts)
+    (let ((go (fn (self ts acc)
+                (let ((got (%bp-name d ts)))
+                  (if (%bp-c? (rest got) ")") (pair (List reverse (pair (first got) acc)) (rest (rest got)))
+                    (self (%bp-expect-c (rest got) ",") (pair (first got) acc)))))))
+      (go ts ()))))
+
+; DEF FN NAME(ARG)=FORMULA: (def NAME ARG FORMULA).  Where the dialect
+; keeps a parameter block, DEF FN NAME, its parameters in parentheses or
+; none, then = and the formula: (def NAME PARAMS FORMULA), PARAMS nil with
+; no parentheses.  DEF reads only the parameters and skips the rest as DATA
+; does, so with no = the formula is bad, an error for the call.
+(def %bp-def-block
+  (fn (_ d name)
+    (let ((params (if (%bp-c? (rest name) "(") (%bp-params d (rest (rest name))) (pair () (rest name)))))
+      (let ((rest-of (%bp-to-colon (rest params))))
+        (pair (list (list (lit def) (first name) (first params)
+                          (if (%bp-kw? (first rest-of) "=") (%bp-formula d (rest (first rest-of))) (lit bad))))
+              (rest rest-of))))))
+
 (def %bp-def
   (fn (_ d ts)
     (let ((name (%bp-name d (%bp-expect-kw ts "FN"))))
-      (let ((arg (%bp-name d (%bp-expect-c (rest name) "("))))
-        (let ((formula (%bp-to-colon (%bp-expect-kw (%bp-expect-c (rest arg) ")") "="))))
-          (pair (list (list (lit def) (first name) (first arg) (%bp-formula d (first formula))))
-                (rest formula)))))))
+      (if (not (null? (d get-or () (lit fn-block)))) (%bp-def-block d name)
+        (let ((arg (%bp-name d (%bp-expect-c (rest name) "("))))
+          (let ((formula (%bp-to-colon (%bp-expect-kw (%bp-expect-c (rest arg) ")") "="))))
+            (pair (list (list (lit def) (first name) (first arg) (%bp-formula d (first formula))))
+                  (rest formula))))))))
 
 ; A statement with a line number after it, or none
 (def %bp-jump
