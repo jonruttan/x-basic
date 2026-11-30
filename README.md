@@ -109,6 +109,10 @@ way (`lib/basic/gwbasic.x`), run by the same machine with
   one without a sign is a single. `GO` and blanks before `TO` or `SUB`
   are read as CRUNCH reads them: `GO SUB` with one blank, and `GO  TO`
   with two or more, since CHRGTR steps a byte past the first.
+  A number is stored as CRUNCH stores it, a constant of its type, and one
+  after `GOTO`, `THEN`, `ELSE` and the other words of LINRES as a line
+  number; `LIST` spells each line from those bytes as BUFLIN does, so
+  `1.50` lists as `1.5`, `100000` as `100000!` and `&17` as `&O17`.
 - **Memory.** Variables laid out as the 8086 lays them out: VALTYP, the
   name, then two, three, four or eight bytes of value. The program from
   $1000 and memory to 512 bytes under 64K (the build decides both), so
@@ -150,8 +154,7 @@ way (`lib/basic/gwbasic.x`), run by the same machine with
 
 Those it does not run, and the words the KIM runs that mean another thing
 here (`SAVE`, `LOAD`, `GET`, `WAIT`), print `SAVE is not in x-basic yet`.
-Not yet: LIST of the
-crunched text, and the line editor after a syntax error.
+Not yet: the line editor after a syntax error.
 
 A
 program run from a file (`x -l basic -f FILE`) or piped in waits on a

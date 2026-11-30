@@ -212,16 +212,36 @@
     (let ((go (fn (self i acc) (if (int< i 0) acc (self (int- i 1) (pair (str-byte-ref text i) acc))))))
       (go (int- (Str8 length text) 1) ()))))
 
+(def %basic-digit? (fn (_ b) (and (not (int< b 48)) (int< b 58))))
+
+; TOKS with their first N characters gone, a token they end inside read
+; again from the byte after them
+(def %basic-drop
+  (fn (_ dialect toks n)
+    (if (int= n 0) toks
+      (let ((k (Str8 length (List second (first toks)))))
+        (if (not (int< n k)) (%basic-drop dialect (rest toks) (int- n k))
+          (let ((text (List second (first toks))))
+            (List append (%basic-read dialect (Str8 sub n (int- k n) text)) (rest toks))))))))
+
 ; TEXT, a stored line after its number, as CRUNCH stores it: (BYTES STRS
 ; DATAS), BYTES the line's bytes, STRS the offset of each string constant's
 ; first byte (past its quote) in order, and DATAS each DATA item's.  A
 ; reserved word is its token; ? is PRINT's; a remark, a string and DATA's
 ; items to the colon are copied; the dialect's words that CRUNCH puts a
-; colon before have one, and ' is stored as :REM'.
+; colon before have one, and ' is stored as :REM'.  A dialect with a
+; constant reader has numbers stored as its constants, as CRUNCH's DONUM
+; says: after a word of its line-words a line number, after a name a digit
+; kept as it is, elsewhere a constant; & always starts one.  The words of
+; plus-after have a + after them.
 (def basic-crunch
   (fn (_ dialect text)
     (let ((out (Dict make)) (aliases (dialect get (lit aliases)))
-          (colons (dialect get-or () (lit colon-before))))
+          (colons (dialect get-or () (lit colon-before)))
+          (pluses (dialect get-or () (lit plus-after)))
+          (constant (dialect get-or () (lit constant)))
+          (line-number (dialect get-or () (lit line-number)))
+          (line-words (dialect get-or () (lit line-words))))
       (out set! (lit bytes) ())
       (out set! (lit strs) ())
       (out set! (lit datas) ())
@@ -249,25 +269,48 @@
                                                (do (put 34) (when fresh (mark (lit datas))) (self (int+ i 1) #f #t)))
                                              (#t (do (when fresh (mark (lit datas))) (put b) (self (int+ i 1) #f #f)))))))))
                              (go i #t #f))))))
-            (List for-each
-              (fn (_ tok)
-                (let ((tag (first tok)) (text (List second tok)))
-                  (match
-                    ((eq? tag (lit kw))
-                      (let ((hit (List find (fn (_ a) (str=? (first a) text)) aliases)))
-                        (let ((w (if (null? hit) text (rest hit))))
-                          (when (List includes? w colons) (put 58))
-                          (put-all (word w)))))
-                    ((eq? tag (lit rem))
-                      (if (Str8 starts? "'" text)
-                        (do (put 58) (put-all (word "REM")) (put-all (word "'"))
-                            (put-all (List drop 1 (%basic-bytes text))))
-                        (do (put-all (word "REM")) (put-all (List drop 3 (%basic-bytes text))))))
-                    ((eq? tag (lit data)) (do (put-all (word "DATA")) (items text 4)))
-                    ((eq? tag (lit str))
-                      (do (put 34) (mark (lit strs)) (put-all (List drop 1 (%basic-bytes text)))))
-                    (#t (put-all (%basic-bytes text))))))
-              (%basic-go-words dialect (%basic-read dialect text)))
+            ; DONUM, what a digit starts: float a constant, line a line
+            ; number, name nothing (it goes on a name)
+            (let ((go (fn (self toks donum)
+                        (unless (null? toks)
+                          (let ((tag (first (first toks))) (text (List second (first toks))))
+                            (let ((b (str-byte-ref text 0)))
+                              (match
+                                ((eq? tag (lit kw))
+                                  (let ((hit (List find (fn (_ a) (str=? (first a) text)) aliases)))
+                                    (let ((w (if (null? hit) text (rest hit))))
+                                      (when (List includes? w colons) (put 58))
+                                      (put-all (word w))
+                                      (when (List includes? w pluses) (put-all (word "+")))
+                                      (self (rest toks) (if (List includes? w line-words) (lit line) (lit float))))))
+                                ((eq? tag (lit rem))
+                                  (if (Str8 starts? "'" text)
+                                    (do (put 58) (put-all (word "REM")) (put-all (word "'"))
+                                        (put-all (List drop 1 (%basic-bytes text))))
+                                    (do (put-all (word "REM")) (put-all (List drop 3 (%basic-bytes text))))))
+                                ((eq? tag (lit data))
+                                  (do (put-all (word "DATA")) (items text 4) (self (rest toks) (lit float))))
+                                ((eq? tag (lit str))
+                                  (do (put 34) (mark (lit strs)) (put-all (List drop 1 (%basic-bytes text)))
+                                      (self (rest toks) donum)))
+                                ((eq? tag (lit name)) (do (put-all (%basic-bytes text)) (self (rest toks) (lit name))))
+                                ((or (null? constant) (not (eq? tag (lit c))))
+                                  (do (put-all (%basic-bytes text)) (self (rest toks) donum)))
+                                ((int= b 58) (do (put 58) (self (rest toks) (lit float))))
+                                ((or (int= b 38)
+                                     (and (eq? donum (lit float)) (or (int= b 46) (%basic-digit? b)))
+                                     (and (eq? donum (lit line)) (%basic-digit? b)))
+                                  (let ((got ((if (int= b 38) constant (if (eq? donum (lit line)) line-number constant))
+                                               (%basic-joined toks) 0)))
+                                    (put-all (first got))
+                                    (self (%basic-drop dialect toks (rest got))
+                                          (if (eq? donum (lit name)) (lit float) donum))))
+                                (#t
+                                  (do (put b)
+                                      (self (rest toks)
+                                            (if (and (eq? donum (lit name)) (not (int= b 46)) (not (%basic-digit? b)))
+                                              (lit float) donum)))))))))))
+              (go (%basic-go-words dialect (%basic-read dialect text)) (lit float)))
             (list (List reverse (out get (lit bytes)))
                   (List reverse (out get (lit strs)))
                   (List reverse (out get (lit datas))))))))))
