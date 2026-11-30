@@ -123,6 +123,7 @@
   (Dict from-plist
     (list
       (lit name) "m6502"
+      (lit title) "Microsoft's 6502 BASIC 1.1, as built for the KIM-1"
       (lit words)
         (list "END" "FOR" "NEXT" "DATA" "INPUT" "DIM" "READ" "LET" "GOTO" "RUN"
               "IF" "RESTORE" "GOSUB" "RETURN" "REM" "STOP" "ON" "NULL" "WAIT"

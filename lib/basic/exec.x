@@ -50,6 +50,10 @@
 
 ; --- the machine ----------------------------------------------------------
 
+; The file SAVE writes a cassette record to and LOAD reads one from, in the
+; current directory, when the session names none
+(def basic-tape-file "basic.tape")
+
 ; A machine for DIALECT, writing text with OUT and N zero bytes with
 ; (ZEROS N), reading lines with IN (a function answering the next line, or
 ; nil at the end) and keys with KEY (one answering the next key's byte,
@@ -83,7 +87,7 @@
       ; put the seed back
       (m set! (lit rnd) ((m get (lit numbers)) get-or () (lit rnd-seed)))
       ; the file SAVE writes a cassette record to and LOAD reads one from
-      (m set! (lit tape) "basic.tape")
+      (m set! (lit tape) basic-tape-file)
       ; ERR, the last error's number (ERRFLG)
       (m set! (lit err) 0)
       (%bx-index! m ())
@@ -1970,4 +1974,4 @@
     (%bx-typed m (if (m get (lit fold-case)) (basic-fold (m get (lit dialect)) text) text))))
 
 (provide basic/exec basic-machine basic-boot basic-boot-begin! basic-boot-prompt basic-boot-answer!
-  basic-type)
+  basic-type basic-tape-file)

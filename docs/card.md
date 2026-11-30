@@ -4,9 +4,10 @@
 
 ```sh
 x -l basic                                # the prompt, the KIM-1's 6502 BASIC
-X_BASIC_DIALECT=gw x -l basic             # GW-BASIC's
-X_BASIC_FOLD_CASE=0 x -l basic            # only capitals are reserved words
-X_BASIC_TAPE=FILE x -l basic              # the tape SAVE and LOAD use
+x -l basic -- --dialect gw                # GW-BASIC's
+x -l basic -- --no-fold-case              # only capitals are reserved words
+x -l basic -- --tape FILE                 # the tape SAVE and LOAD use
+x -l basic -- --help                      # the options and the dialects
 sh tests/card-run.sh FILE                 # FILE's lines typed at a new machine
 X_BASIC_DIALECT=gw sh tests/card-run.sh tests/card/gw.bas | sed 1q -> THREE 3  1
 ```
@@ -277,7 +278,7 @@ OK
 
 ## GW-BASIC
 
-| With `X_BASIC_DIALECT=gw` | Is                                            |
+| With `--dialect gw`    | Is                                               |
 |------------------------|--------------------------------------------------|
 | `A%` `A!` `A#` `A$`    | an integer; a single; a double; a string         |
 | a name                 | 40 characters kept; `FORI` is a name             |
