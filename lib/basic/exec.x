@@ -1194,15 +1194,23 @@
 
 ; --- LIST -----------------------------------------------------------------
 
+; Each line from FROM to TO: its number, a blank, and its text, or for a
+; dialect with a list-text its crunched bytes spelled out, the blank left
+; out before a tab
 (def %bx-list
   (fn (_ m from to)
-    (List for-each
-      (fn (_ line)
-        (when (and (or (null? from) (not (int< (first line) from)))
-                   (or (null? to) (not (int< to (first line)))))
-          (%bx-fresh m)
-          (%bx-out m (Str8 append (%bx-linprt m (first line)) " " (List second line)))))
-      (m get (lit lines)))))
+    (let ((spell ((m get (lit dialect)) get-or () (lit list-text))))
+      (List for-each
+        (fn (_ line)
+          (when (and (or (null? from) (not (int< (first line) from)))
+                     (or (null? to) (not (int< to (first line)))))
+            (%bx-fresh m)
+            (%bx-out m
+              (Str8 append (%bx-linprt m (first line))
+                (if (null? spell) (Str8 append " " (List second line))
+                  (let ((bytes (first (List ref 3 line))))
+                    (Str8 append (if (and (not (null? bytes)) (int= (first bytes) 9)) "" " ") (spell bytes))))))))
+        (m get (lit lines))))))
 
 ; --- statements -----------------------------------------------------------
 

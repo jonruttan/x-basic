@@ -18,7 +18,7 @@
 (module basic/gwbasic)
 (import x/type/list)
 (import x/type/dict)
-(import x/core/doors int+ int- int* int< int= int>> int& int| str-byte-ref)
+(import x/core/doors int+ int- int* int< int= int<< int>> int& int| str-byte-ref)
 (import x/type/str)
 (import basic/mbf86
   m86-int m86-integer m86-zero? m86->single m86->double m86-cint m86-floor
@@ -89,6 +89,176 @@
     (pair "PLAY" (list 254 147)) (pair "RSET" (list 254 134)) (pair "RESET" (list 254 138))
     (pair "SYSTEM" (list 254 131)) (pair "TIME$" (list 254 142))
     ))
+
+; --- constants in the text (CRUNCH) ---------------------------------------
+
+; The tokens CRUNCH stores before a constant (GWMAIN.ASM)
+(def %gw-octcon 11)
+(def %gw-hexcon 12)
+(def %gw-lincon 14)
+(def %gw-in2con 15)
+(def %gw-onecon 17)
+(def %gw-intcon 28)
+(def %gw-sngcon 29)
+(def %gw-dblcon 31)
+
+; A blank, tab or line feed, which CHRGTR steps past
+(def %gw-blank? (fn (_ b) (List includes? b (list 32 9 10))))
+
+(def %gw-digit? (fn (_ b) (and (not (int< b 48)) (int< b 58))))
+
+(def %gw-word-bytes (fn (_ w) (list (int& w 255) (int>> w 8))))
+
+; END moved back over the blanks before it, to I at most (BAKSP)
+(def %gw-baksp
+  (fn (_ text i end)
+    (if (and (int< i end) (%gw-blank? (str-byte-ref text (int- end 1))))
+      (%gw-baksp text i (int- end 1))
+      end)))
+
+; The line number at I in TEXT as CRUNCH stores it after a word of LINRES:
+; LINCON and the word LINGET reads, digits with blanks between them taken
+; while the number so far is at most 6552, so a sixth digit starts another
+; constant.  (BYTES . END), END past the last digit.
+(def %gw-linget
+  (fn (_ text i)
+    (let ((n (Str8 length text)))
+      (let ((go (fn (self j acc end)
+                  (let ((b (if (int< j n) (str-byte-ref text j) 0)))
+                    (match
+                      ((%gw-blank? b) (self (int+ j 1) acc end))
+                      ((and (%gw-digit? b) (not (int< 6552 acc)))
+                        (self (int+ j 1) (int+ (int* acc 10) (int- b 48)) (int+ j 1)))
+                      (#t (pair (pair %gw-lincon (%gw-word-bytes acc)) end)))))))
+        (go i 0 i)))))
+
+; The constant at I in TEXT as CRUNCH stores it, I at a digit, a point or
+; &: (BYTES . END).  & then H is HEXCON and the word OCTCNS reads, & alone
+; or with O OCTCON; else FIN's number, an integer below 10 ONECON and up,
+; one below 256 IN2CON and its byte, others INTCON and the word, a single
+; SNGCON and its four bytes, a double DBLCON and its eight.
+(def %gw-constant
+  (fn (_ text i)
+    (let ((got (m86-read text i)))
+      (let ((v (first got)))
+        (pair
+          (if (int= (str-byte-ref text i) 38)
+            (pair (if (and (int< (int+ i 1) (Str8 length text))
+                           (List includes? (str-byte-ref text (int+ i 1)) (list 72 104)))
+                    %gw-hexcon %gw-octcon)
+                  (m86->bytes v))
+            (match
+              ((int= (first v) 2)
+                (let ((k (m86-integer v)))
+                  (match
+                    ((int< k 10) (list (int+ %gw-onecon k)))
+                    ((int< k 256) (list %gw-in2con k))
+                    (#t (pair %gw-intcon (m86->bytes v))))))
+              ((int= (first v) 4) (pair %gw-sngcon (m86->bytes v)))
+              (#t (pair %gw-dblcon (m86->bytes v)))))
+          (if (int= (str-byte-ref text i) 38) (rest got) (%gw-baksp text i (rest got))))))))
+
+; The reserved words CRUNCH stores a line number after (LINRES)
+(def %gw-line-words
+  (list "RESTORE" "AUTO" "RENUM" "DELETE" "EDIT" "RESUME" "ERL" "ELSE" "RUN" "LIST"
+        "LLIST" "GOTO" "RETURN" "THEN" "GOSUB"))
+
+; --- LIST (BUFLIN) --------------------------------------------------------
+
+(def %gw-str-bytes (fn (_ s) (List map (fn (_ i) (str-byte-ref s i)) (List range 0 (Str8 length s)))))
+
+(def %gw-has-byte?
+  (fn (_ s bs) (not (null? (List find (fn (_ b) (List includes? b bs)) (%gw-str-bytes s))))))
+
+; W's digits, BITS a digit, as FOUTH and FOUTO give them
+(def %gw-radix-digits
+  (fn (_ w bits)
+    (let ((mask (int- (int<< 1 bits) 1)))
+      (let ((go (fn (self w acc)
+                  (let ((acc (pair (str-byte-ref "0123456789ABCDEF" (int& w mask)) acc)))
+                    (if (int< mask w) (self (int>> w bits) acc) acc)))))
+        (bytes->str (go w ()))))))
+
+; V as FOUT gives it, its sign's blank gone
+(def %gw-fout
+  (fn (_ v)
+    (let ((s (m86->str v)))
+      (if (Str8 starts? " " s) (Str8 sub 1 (int- (Str8 length s) 1) s) s))))
+
+; The constant at BS, its token first, as NUMLIN spells it: (TEXT . REST).
+; A line number is unsigned; a single without a point, D or E has ! after
+; it, a double without D or E #.
+(def %gw-unconstant
+  (fn (_ bs)
+    (let ((t (first bs)) (bs (rest bs)))
+      (let ((word (fn (_ bs) (int| (first bs) (int<< (List second bs) 8)))))
+        (match
+          ((int= t %gw-octcon) (pair (Str8 append "&O" (%gw-radix-digits (word bs) 3)) (List drop 2 bs)))
+          ((int= t %gw-hexcon) (pair (Str8 append "&H" (%gw-radix-digits (word bs) 4)) (List drop 2 bs)))
+          ((int< t %gw-in2con) (pair (%gw-fout (m86->single (m86-int (word bs)))) (List drop 2 bs)))
+          ((int= t %gw-in2con) (pair (%gw-fout (m86-int (first bs))) (rest bs)))
+          ((int< t %gw-intcon) (pair (%gw-fout (m86-int (int- t %gw-onecon))) bs))
+          ((int= t %gw-intcon) (pair (%gw-fout (m86-from-bytes 2 bs)) (List drop 2 bs)))
+          (#t
+            (let ((k (if (int= t %gw-sngcon) 4 8)))
+              (let ((s (%gw-fout (m86-from-bytes k (List take k bs)))))
+                (pair (if (%gw-has-byte? s (if (int= k 4) (list 46 68 69) (list 68 69))) s
+                        (Str8 append s (if (int= k 4) "!" "#")))
+                      (List drop k bs))))))))))
+
+(def %gw-names (List map (fn (_ w) (pair (rest w) (first w))) %gw-words))
+
+; The word whose bytes start BS, or nil
+(def %gw-word-at
+  (fn (_ bs)
+    (let ((k (if (int< (first bs) 253) 1 2)))
+      (let ((hit (List find (fn (_ p) (equal? (first p) (List take k bs))) %gw-names)))
+        (if (null? hit) () (rest hit))))))
+
+; A line's crunched BYTES as LIST spells them (BUFLIN).  A token is its
+; word and a constant its number.  A blank goes between a word and a name
+; or number that touch it, not after a word ending in (, and not between
+; FN or USR and the name after.  The colon CRUNCH put before ELSE and the
+; + after WHILE are dropped, and :REM' is shown as '.  In quotes, DATA's
+; items and a remark, a byte past 127 is kept as it is.
+(def %gw-buflin
+  (fn (_ bytes)
+    (let ((spaced (fn (_ out tempa) (if (int= tempa 255) (pair 32 out) out)))
+          (put (fn (_ s out) (List append (List reverse (%gw-str-bytes s)) out))))
+      (let ((go (fn (self bs out in-q in-d in-r tempa)
+                  (if (null? bs) (bytes->str (List reverse out))
+                    (let ((b (first bs)))
+                      (match
+                        ((and (not (int< b %gw-octcon)) (int< b 32))
+                          (let ((got (%gw-unconstant bs)))
+                            (self (rest got) (put (first got) (spaced out tempa)) in-q in-d in-r 1)))
+                        ((int< b 128)
+                          (let ((in-q (if (int= b 34) (not in-q) in-q)))
+                            (let ((in-d (and in-d (not (and (int= b 58) (not in-q))))))
+                              (if (or (int= b 46) (%gw-digit? b) (and (not (int< b 65)) (int< b 91)))
+                                (self (rest bs) (pair b (spaced out tempa)) in-q in-d in-r 1)
+                                (self (rest bs) (pair b out) in-q in-d in-r 0)))))
+                        ((or in-q in-d
+                             (and in-r (not (and (int= b 217) (equal? (List take 4 out) (list 77 69 82 58))))))
+                          (self (rest bs) (pair b out) in-q in-d in-r tempa))
+                        (#t
+                          (let ((w (%gw-word-at bs)))
+                            (if (null? w) (self (rest bs) (pair b out) in-q in-d in-r tempa)
+                              (let ((out (match ((int= b 161) (rest out)) ((and in-r (int= b 217)) (List drop 4 out)) (#t out)))
+                                    (bs (List drop (if (int< b 253) 1 2) bs))
+                                    (lead (str-byte-ref w 0)))
+                                (let ((bs (if (and (int= b 177) (not (null? bs)) (int= (first bs) 233)) (rest bs) bs))
+                                      (in-d (or in-d (int= b 132)))
+                                      (in-r (or in-r (int= b 143))))
+                                  (match
+                                    ((List includes? b (list 208 209))
+                                      (self bs (put w (if (int= tempa 0) out (pair 32 out))) in-q in-d in-r 0))
+                                    ((or (int< lead 65) (int< 90 lead))
+                                      (self bs (put w out) in-q in-d in-r 0))
+                                    (#t
+                                      (self bs (put w (if (int= tempa 0) out (pair 32 out))) in-q in-d in-r
+                                            (if (Str8 ends? "(" w) 0 255)))))))))))))))
+        (go bytes () #f #f #f 0)))))
 
 ; A number as FRQINT takes one, -32768 to 65535, as the 16 bits of a
 ; word: a single or a double from 32768 to below 65536 has 65536 taken
@@ -247,8 +417,15 @@
       (lit fn-block) 100
       ; RND with no argument is RND(1); ERR and ERL take none
       (lit bare-calls) (list "RND" "ERR" "ERL")
-      ; CRUNCH puts a colon before ELSE
+      ; CRUNCH puts a colon before ELSE and a + after WHILE, stores a number
+      ; as a constant, and one after a word of LINRES as a line number
       (lit colon-before) (list "ELSE")
+      (lit plus-after) (list "WHILE")
+      (lit constant) %gw-constant
+      (lit line-number) %gw-linget
+      (lit line-words) %gw-line-words
+      ; LIST spells a line from its crunched bytes
+      (lit list-text) %gw-buflin
       ; MID$ on the left of an equals sign (LHSMID)
       (lit mid-statement) #t
       ; FIN reads a constant from the text as typed
