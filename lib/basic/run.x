@@ -30,6 +30,12 @@
 (def %basic-args
   (fn (self l) (if (and (not (null? l)) (%basic-engine-flag? (first l))) (self (rest l)) l)))
 
+; Whether the run was given a file, so no prompt follows: the launcher sets
+; %batch? to nil before main when there is none.  Nothing in the bundle
+; defines it, and the linter is told so.
+; lint-known: %batch?
+(def %basic-file? (fn (_) (guard (_ #f) (not (null? %batch?)))))
+
 (basic-repl-register!)
 
 (when (basic-leads?)
@@ -39,8 +45,10 @@
 ; Each run, when this lang leads it: the command line read, help and the
 ; version printed and the run ended, as it is with status 2 for an option
 ; it does not take; else the settings it asks made the session's, and the
-; prompt this lang's.  This is main's and not the import's because a state
-; image holds what importing did, the command line of the run that wrote it.
+; prompt this lang's, its machine started only when a prompt follows (a
+; run given a file makes its own).  This is main's and not the import's
+; because a state image holds what importing did, the command line of the
+; run that wrote it.
 (def main
   (fn (_)
     (when (basic-leads?)
@@ -50,7 +58,7 @@
             (do (basic-repl-settings! (rest got))
                 (basic-repl-register!)
                 (Lang use! "basic")
-                (basic-repl-start!)))
+                (unless (%basic-file?) (basic-repl-start!))))
           ((eq? (first got) (lit error)) (do (Sys fd-write 2 (rest got)) (Sys exit 2)))
           (#t (do (Sys fd-write 1 (rest got)) (Sys exit 0))))))
     ()))
