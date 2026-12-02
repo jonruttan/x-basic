@@ -24,7 +24,7 @@
   m86-read m86->str m86-add m86-sub m86-mul m86-div m86-idiv m86-mod m86->bytes m86->single m86->double
   m86-cint m86-floor m86-neg)
 (import basic/exec basic-machine basic-boot basic-type)
-(import basic/repl basic-fold-case-setting)
+(import basic/cli basic-cli basic-fold-case-setting)
 (import basic/term basic-term-out basic-term-zeros)
 
 ; The tape the machines SAVE to and LOAD from: a file in the temporary

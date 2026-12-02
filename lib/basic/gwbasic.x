@@ -403,6 +403,7 @@
   (Dict from-plist
     (list
       (lit name) "gw"
+      (lit title) "Microsoft's GW-BASIC, from the 8086 source"
       (lit words) (List map first %gw-words)
       (lit tokens) (List map rest %gw-words)
       (lit aliases) (list (pair "?" "PRINT"))

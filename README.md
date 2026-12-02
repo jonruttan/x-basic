@@ -7,7 +7,9 @@ MIT licence ([microsoft/BASIC-M6502](https://github.com/microsoft/BASIC-M6502)).
 Dartmouth, BASIC-80 (MBASIC), GW-BASIC, Watcom BASIC and BBC BASIC are to
 follow, each a module beside it.
 
-    x -l basic                                # a prompt
+    x -l basic                                # a prompt, the KIM-1's 6502 BASIC
+    x -l basic -- --dialect gw                # GW-BASIC's
+    x -l basic -- --help                      # the options and the dialects
 
     10 FOR I=1 TO 3
     20 PRINT I;
@@ -30,7 +32,8 @@ The 6502 dialect (`lib/basic/m6502.x`):
   `%`.
 - **Case.** Reserved words and names read in either case: a typed line
   is upper-cased, all but its strings, REM's remark and DATA's items, so
-  LIST shows capitals. `X_BASIC_FOLD_CASE=0` (or `no`, `off`, `false`)
+  LIST shows capitals. `--no-fold-case`, or `X_BASIC_FOLD_CASE=0` (or
+  `no`, `off`, `false`),
   reads lines as typed, where only capitals are reserved words, as on
   the 6502.
 - **Numbers.** The five-byte format, built of integers (`lib/basic/mbf.x`):
@@ -67,7 +70,8 @@ The 6502 dialect (`lib/basic/m6502.x`):
 - **Tape.** `SAVE` and `LOAD` use a file holding what the KIM-1 monitor
   writes to cassette (`lib/basic/tape.x`): 100 SYN, `*`, the ID, the start
   address and the data as hex digit pairs, `/`, the checksum, two EOT.
-  The file is `X_BASIC_TAPE`, or `basic.tape` in the current directory.
+  The file is `--tape FILE` (or `X_BASIC_TAPE`), else `basic.tape` in the
+  current directory.
   `LOAD` takes the first record whatever its ID, puts it at $4001, says
   `LOADED` and reads the next line with no `OK`, as the KIM build does. A
   tape that cannot be read or written shows `FFFF`, the monitor's error
@@ -87,7 +91,7 @@ The 6502 dialect (`lib/basic/m6502.x`):
 GW-BASIC, from Microsoft's MIT-licensed 8086 source
 ([microsoft/GW-BASIC](https://github.com/microsoft/GW-BASIC)), is under
 way (`lib/basic/gwbasic.x`), run by the same machine with
-`X_BASIC_DIALECT=gw`:
+`--dialect gw` (or `X_BASIC_DIALECT=gw`):
 
 - **Numbers.** `lib/basic/mbf86.x`: 16-bit integers that become singles
   when they will not fit, four-byte singles and eight-byte doubles,
