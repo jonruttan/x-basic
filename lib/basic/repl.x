@@ -14,12 +14,10 @@
 (import x/type/list)
 (import x/type/str)
 (import x/type/dict)
-(import x/core/doors int= int<)
 (import x/repl/line)
 (import x/repl/lang)
 (import x/repl/term)
-(import basic/m6502 m6502-dialect)
-(import basic/gwbasic gwbasic-dialect)
+(import basic/cli basic-cli)
 (import basic/exec basic-machine basic-boot-begin! basic-boot-prompt basic-boot-answer! basic-type)
 (import basic/term basic-term-out basic-term-zeros)
 
@@ -43,34 +41,27 @@
         (if (null? b) ()
           (do (basic-term-out (bytes->str (list (first b)))) (first b)))))))
 
-; Whether a session folds case, given X_BASIC_FOLD_CASE's VALUE: DEFAULT
-; when it is unset or empty, no for 0, no, off or false in any case, and
-; yes for anything else
-(def basic-fold-case-setting
-  (fn (_ value default)
-    (if (or (not (str? value)) (int= (Str8 length value) 0)) default
-      (not (List includes? (Str8 downcase value) (list "0" "no" "off" "false"))))))
+; The session's settings, as basic-cli gives them: those main set from the
+; run's command line, else the environment's alone, read when asked (the
+; first dialect's own when it names none there is), so a state image keeps
+; none of them
+(def basic-repl-settings! (fn (_ s) (%basic-session set! (lit settings) s)))
 
-; The dialects by the names X_BASIC_DIALECT takes
-(def %basic-dialects (list (pair "m6502" m6502-dialect) (pair "gw" gwbasic-dialect)))
-
-; The session's dialect: X_BASIC_DIALECT's, the KIM's when it is unset or
-; names none of them
-(def %basic-dialect
+(def %basic-settings
   (fn (_)
-    (let ((name (Sys getenv "X_BASIC_DIALECT")))
-      (let ((hit (if (str? name) (List find (fn (_ p) (str=? (first p) (Str8 downcase name))) %basic-dialects) ())))
-        (if (null? hit) m6502-dialect (rest hit))))))
+    (if (%basic-session has? (lit settings)) (%basic-session get (lit settings))
+      (let ((got (basic-cli () (fn (_ k) (Sys getenv k)))))
+        (rest (if (eq? (first got) (lit run)) got (basic-cli () (fn (_ k) ()))))))))
+
+(def %basic-dialect (fn (_) ((%basic-settings) get (lit dialect))))
 
 (def %basic-machine
   (fn (_)
     (unless (%basic-session has? (lit m))
-      (let ((m (basic-machine (%basic-dialect) basic-term-out basic-term-zeros %basic-reply %basic-key)))
-        (m set! (lit fold-case)
-          (basic-fold-case-setting (Sys getenv "X_BASIC_FOLD_CASE") (m get (lit fold-case))))
-        ; the tape file SAVE and LOAD use, X_BASIC_TAPE when it is set
-        (let ((tape (Sys getenv "X_BASIC_TAPE")))
-          (when (and (str? tape) (int< 0 (Str8 length tape))) (m set! (lit tape) tape)))
+      (let ((m (basic-machine (%basic-dialect) basic-term-out basic-term-zeros %basic-reply %basic-key))
+            (s (%basic-settings)))
+        (m set! (lit fold-case) (s get (lit fold-case)))
+        (unless (null? (s get (lit tape))) (m set! (lit tape) (s get (lit tape))))
         (basic-boot-begin! m)
         (%basic-session set! (lit m) m)))
     (%basic-session get (lit m))))
@@ -120,4 +111,4 @@
 (def basic-leads?
   (fn (_) (guard (_ #t) (str=? %lang-lead "basic"))))
 
-(provide basic/repl basic-eval-line basic-repl-register! basic-repl-start! basic-leads? basic-fold-case-setting)
+(provide basic/repl basic-eval-line basic-repl-register! basic-repl-start! basic-repl-settings! basic-leads?)
