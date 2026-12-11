@@ -155,10 +155,16 @@ way (`lib/basic/gwbasic.x`), run by the same machine with
   the handler is printed, `ON ERROR GOTO 0` there prints the one being
   handled, and running off the program's end in it is `No RESUME`. While
   the trap is set an overflow or a division by zero is an error it takes.
+- **Editing.** After the `Ok` for a syntax error in a line of the
+  program, the line is put back to be corrected, as SCNEDT.ASM's ERREDT
+  puts it back: spelled as `LIST` spells it, with the cursor at its end.
+  Enter stores it as corrected; ctrl-c leaves it. `EDIT N` does the same
+  for line N with no `Ok`, and `EDIT .` for the last line typed, listed,
+  edited or stopped by an error. Where there is no line editor (a file or
+  a pipe) the line is printed.
 
 Those it does not run, and the words the KIM runs that mean another thing
 here (`SAVE`, `LOAD`, `GET`, `WAIT`), print `SAVE is not in x-basic yet`.
-Not yet: the line editor after a syntax error.
 
 A
 program run from a file (`x -l basic -f FILE`) or piped in waits on a

@@ -90,6 +90,9 @@
       (m set! (lit tape) basic-tape-file)
       ; ERR, the last error's number (ERRFLG)
       (m set! (lit err) 0)
+      ; the current line EDIT . names (DOT): the last line typed, listed,
+      ; edited or stopped by an error
+      (m set! (lit dot) 0)
       (%bx-index! m ())
       (%bx-clear! m)
       (when (dialect has? (lit fac)) (%bx-page-zero! m))
@@ -1198,23 +1201,28 @@
 
 ; --- LIST -----------------------------------------------------------------
 
-; Each line from FROM to TO: its number, a blank, and its text, or for a
+; LINE as LIST prints it: its number, a blank, and its text, or for a
 ; dialect with a list-text its crunched bytes spelled out, the blank left
 ; out before a tab
+(def %bx-listed
+  (fn (_ m line)
+    (let ((spell ((m get (lit dialect)) get-or () (lit list-text))))
+      (Str8 append (%bx-linprt m (first line))
+        (if (null? spell) (Str8 append " " (List second line))
+          (let ((bytes (first (List ref 3 line))))
+            (Str8 append (if (and (not (null? bytes)) (int= (first bytes) 9)) "" " ") (spell bytes))))))))
+
+; Each line from FROM to TO, as %bx-listed spells it
 (def %bx-list
   (fn (_ m from to)
-    (let ((spell ((m get (lit dialect)) get-or () (lit list-text))))
-      (List for-each
-        (fn (_ line)
-          (when (and (or (null? from) (not (int< (first line) from)))
-                     (or (null? to) (not (int< to (first line)))))
-            (%bx-fresh m)
-            (%bx-out m
-              (Str8 append (%bx-linprt m (first line))
-                (if (null? spell) (Str8 append " " (List second line))
-                  (let ((bytes (first (List ref 3 line))))
-                    (Str8 append (if (and (not (null? bytes)) (int= (first bytes) 9)) "" " ") (spell bytes))))))))
-        (m get (lit lines))))))
+    (List for-each
+      (fn (_ line)
+        (when (and (or (null? from) (not (int< (first line) from)))
+                   (or (null? to) (not (int< to (first line)))))
+          (m set! (lit dot) (first line))
+          (%bx-fresh m)
+          (%bx-out m (%bx-listed m line))))
+      (m get (lit lines)))))
 
 ; --- statements -----------------------------------------------------------
 
@@ -1703,6 +1711,15 @@
         ((eq? tag (lit save)) (%bx-save m))
         ((eq? tag (lit load)) (%bx-load m))
         ((eq? tag (lit cont)) (%bx-cont m index))
+        ; EDIT N, or EDIT . for DOT: N made DOT, then ?US when there is no
+        ; line N, else the run ends there and the line is put back to be
+        ; corrected
+        ((eq? tag (lit edit))
+          (let ((n (if (eq? (List second st) (lit dot)) (m get (lit dot)) (List second st))))
+            (m set! (lit dot) n)
+            (%bx-find m n)
+            (m set! (lit edit-line) n)
+            (lit edit)))
         (#t (do (%bx-effect m st tag) ()))))))
 
 ; The statements of line INDEX, -1 the line typed
@@ -1743,6 +1760,7 @@
               (n (m get (lit line))))
           (m set! (lit err) ((%bx-dialect m (lit error-number)) code))
           (m set! (lit erl) (if (null? n) 65535 n))
+          (unless (null? n) (m set! (lit dot) n))
           (m set! (lit err-at) at)
           (m set! (lit in-error) #t)
           ; STKERR: no function is running
@@ -1777,6 +1795,7 @@
                             ((null? r) (self (pair index (rest sts))))
                             ((eq? r (lit next-line)) (self (%bx-next-line m index)))
                             ((eq? r (lit loaded)) r)
+                            ((eq? r (lit edit)) r)
                             ((or (eq? r (lit end)) (eq? r (lit stop)))
                               (do (m set! (lit cont) (pair index (rest sts))) r))
                             (#t (self r)))))))))))
@@ -1797,21 +1816,54 @@
     (%bx-out m (%bx-dialect m (lit ready)))
     (%bx-newline m)))
 
-; The statements of TEXT run as the line typed
+; Line N put back to be corrected (EREDIT): as LIST spells it, handed to
+; the machine's edit, which shows it and answers the line as corrected, or
+; nil when it is left.  The answer is typed as any line is.  A machine with
+; no edit prints the line, as the screen shows it.
+(def %bx-edit
+  (fn (_ m n)
+    (let ((text (%bx-listed m (%bx-line-ref m (%bx-find m n))))
+          (edit (m get-or () (lit edit))))
+      (m set! (lit dot) n)
+      (%bx-fresh m)
+      (if (null? edit)
+        (do (%bx-out m text) (%bx-newline m))
+        (let ((typed (edit text)))
+          (m set! (lit col) 0)
+          (unless (null? typed) (basic-type m typed)))))))
+
+; Whether error R puts its line back to be corrected (ERREDT): a syntax
+; error in line N, not the line typed and not line 0, for a dialect that
+; edits one
+(def %bx-erredt?
+  (fn (_ m r n)
+    (and (not (null? n)) (not (int= n 0))
+         ((m get (lit dialect)) get-or #f (lit erredt))
+         (eq? (Err label r) (lit basic)) (str=? (Err text r) "SN"))))
+
+; The statements of TEXT run as the line typed.  EDIT goes on to MAIN with
+; no ready prompt, its line put back to be corrected; a syntax error in a
+; line of the program has its line put back after the ready prompt.
 (def %bx-direct
   (fn (_ m text)
     (m set! (lit direct) (basic-parse-line (m get (lit dialect)) (basic-lex (m get (lit dialect)) text)))
     (m set! (lit line) ())
-    (let ((r (%bx-guarded (fn (_) (%bx-run m (pair -1 (m get (lit direct))))))))
+    (let ((r (%bx-guarded (fn (_) (%bx-run m (pair -1 (m get (lit direct)))))))
+          (n ()))
       (match
         ((eq? r (lit stop))
           (do (%bx-fresh m)
               (%bx-out m (Str8 append (%bx-dialect m (lit break-text)) (%bx-where m)))))
         ((eq? r (lit end)) ())
         ((eq? r (lit loaded)) ())
-        (#t (%bx-report m r)))
+        ((eq? r (lit edit)) ())
+        (#t (do (set! n (m get (lit line))) (%bx-report m r))))
       ; LOAD goes on to MAIN, the next line read with no ready prompt
-      (unless (eq? r (lit loaded)) (%bx-ready m)))))
+      (match
+        ((eq? r (lit loaded)) ())
+        ((eq? r (lit edit)) (%bx-edit m (m get (lit edit-line))))
+        (#t (do (%bx-ready m)
+                (when (%bx-erredt? m r n) (%bx-edit m n))))))))
 
 ; The labels a run stops for: a BASIC error, a statement not here yet, and
 ; an overflow or a division by zero no kit operation went on from
@@ -1831,6 +1883,7 @@
     (m set! (lit cont) ())
     (m set! (lit frame) ())
     (m set! (lit in-error) #f)
+    (unless (null? (m get (lit line))) (m set! (lit dot) (m get (lit line))))
     (%bx-fresh m)
     (let ((label (Err label r)))
       (%bx-out m
@@ -1847,6 +1900,7 @@
 (def %bx-stored
   (fn (_ m n text)
     (m set! (lit line) ())
+    (m set! (lit dot) n)
     (let ((r (%bx-guarded (fn (_) (do (%bx-store! m n text) ())))))
       (unless (null? r)
         (%bx-report m r)

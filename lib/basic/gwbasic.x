@@ -427,6 +427,9 @@
       (lit line-words) %gw-line-words
       ; LIST spells a line from its crunched bytes
       (lit list-text) %gw-buflin
+      ; a syntax error's line put back to be corrected after Ok (ERREDT),
+      ; and EDIT
+      (lit erredt) #t
       ; MID$ on the left of an equals sign (LHSMID)
       (lit mid-statement) #t
       ; FIN reads a constant from the text as typed
