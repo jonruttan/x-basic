@@ -66,9 +66,9 @@
 ; in answer to INPUT, shown as they are read.  FOLD is the machine's
 ; fold-case; BOOT, whether the machine is started first, REPLIES then
 ; answering its questions.  KEYS are the keys GET reads, each shown as it
-; is read.
+; is read.  EDIT, when given, is the machine's edit.
 (def %basic-typed-boot
-  (fn (_ dialect boot fold text replies keys)
+  (fn (_ dialect boot fold text replies keys . edit)
     (let ((left (Dict make)))
       (left set! (lit replies) replies)
       (left set! (lit keys) (List map (fn (_ i) (str-byte-ref keys i)) (List range 0 (Str8 length keys))))
@@ -87,6 +87,7 @@
         (let ((m (basic-machine dialect basic-term-out basic-term-zeros in key)))
           (m set! (lit fold-case) fold)
           (m set! (lit tape) %basic-tape)
+          (unless (null? edit) (m set! (lit edit) (first edit)))
           (when boot (basic-boot m))
           (List for-each
             (fn (_ line) (basic-term-out line) (basic-term-out "\n") (basic-type m line))
@@ -109,6 +110,21 @@
 (def %gw-typed-input (fn (_ text replies) (%basic-typed-boot gwbasic-dialect #f #t text replies "")))
 (def %gw-typed (fn (_ text) (%gw-typed-input text ())))
 (def %gw-started (fn (_ text) (%basic-typed-boot gwbasic-dialect #t #t text () "")))
+
+; TEXT typed into a new GW-BASIC machine whose edit answers EDITS in turn:
+; each line put back is shown, then the line it is corrected to, nil
+; leaving it
+(def %gw-typed-edits
+  (fn (_ text edits)
+    (let ((left edits))
+      (%basic-typed-boot gwbasic-dialect #f #t text () ""
+        (fn (_ shown)
+          (basic-term-out shown) (basic-term-out "\n")
+          (if (null? left) ()
+            (let ((e (first left)))
+              (set! left (rest left))
+              (unless (null? e) (basic-term-out e) (basic-term-out "\n"))
+              e)))))))
 
 ; TEXT's tokens in GW-BASIC
 (def %gw-tokens (fn (_ text) (basic-lex gwbasic-dialect text)))

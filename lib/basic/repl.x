@@ -55,12 +55,21 @@
 
 (def %basic-dialect (fn (_) ((%basic-settings) get (lit dialect))))
 
+; A line put back to be corrected, read with it already typed and the
+; cursor at its end, as GW-BASIC's screen editor leaves it; nil when the
+; line is left
+(def %basic-edit
+  (fn (_ text)
+    (let ((r (Line read-from "" text)))
+      (if (str? r) r ()))))
+
 (def %basic-machine
   (fn (_)
     (unless (%basic-session has? (lit m))
       (let ((m (basic-machine (%basic-dialect) basic-term-out basic-term-zeros %basic-reply %basic-key))
             (s (%basic-settings)))
         (m set! (lit fold-case) (s get (lit fold-case)))
+        (when (Line available?) (m set! (lit edit) %basic-edit))
         (unless (null? (s get (lit tape))) (m set! (lit tape) (s get (lit tape))))
         (basic-boot-begin! m)
         (%basic-session set! (lit m) m)))

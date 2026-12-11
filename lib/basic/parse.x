@@ -538,6 +538,13 @@
           (pair (list (list (lit list) (first from) (first to))) (rest to)))
         (pair (list (list (lit list) (first from) (first from))) (rest from))))))
 
+; EDIT N, or EDIT . for the current line (LINSPC)
+(def %bp-edit
+  (fn (_ d ts)
+    (if (%bp-c? ts ".") (pair (list (list (lit edit) (lit dot))) (rest ts))
+      (let ((got (%bp-line-number d ts)))
+        (pair (list (list (lit edit) (first got))) (rest got))))))
+
 ; TS split at its first colon: (BEFORE . FROM-THE-COLON)
 (def %bp-to-colon
   (fn (_ ts)
@@ -702,6 +709,7 @@
                 ((str=? word "RUN")
                   (if (%bp-end? ts) (pair (list (list (lit run) ())) ts) (%bp-jump d ts (lit run))))
                 ((str=? word "LIST") (%bp-list d ts))
+                ((and (str=? word "EDIT") (d get-or #f (lit erredt))) (%bp-edit d ts))
                 ((str=? word "DEF") (%bp-def d ts))
                 ((str=? word "NULL")
                   (let ((got (basic-parse-expr d ts)))

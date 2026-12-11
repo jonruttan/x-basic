@@ -107,10 +107,12 @@ Ok
 RUN
 Syntax error in 20
 Ok
+20 PRINT FNA(1)
 20 PRINT FNA(1,2,3)
 RUN
 Syntax error in 20
 Ok
+20 PRINT FNA(1,2,3)
 20 PRINT FNA("A",1)
 RUN
 Type mismatch in 20
@@ -153,4 +155,5 @@ RUN
 AT
 Syntax error in 20
 Ok
+20 PRINT "AT":PRINT FNC(1)
 ```

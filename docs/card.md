@@ -291,6 +291,7 @@ OK
 | `SWAP A,B` `ERASE A`   | swap two variables; forget an array              |
 | `OPTION BASE 1`        | arrays from 1                                    |
 | `'`                    | a remark                                         |
+| `EDIT 10` `EDIT .`     | line 10, the current line, put back to correct   |
 | `Ok`, `Syntax error in 10` | the ready text; the long messages            |
 
 ## Differs
