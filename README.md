@@ -99,7 +99,10 @@ way (`lib/basic/gwbasic.x`), run by the same machine with
   FIN reads a constant and printed as FOUT prints one. `\`, `MOD`, `XOR`,
   `EQV` and `IMP`; `CINT`, `CSNG`, `CDBL` and `FIX`. An overflow or a
   division by zero in arithmetic prints its message and goes on with the
-  largest number, as the 8086 does.
+  largest number, as the 8086 does. So does a number too big to read: a
+  constant tells of it once as its line is entered; `VAL` and `READ` as
+  they read it; `INPUT` asks again. A double too big for the single it is
+  stored in goes on the same way.
 - **Maths.** `lib/basic/mbf86-math.x`: `^`, `SQR`, `LOG`, `EXP`, `SIN`,
   `COS`, `TAN`, `ATN` and `RND` as MATH1.ASM and MATH2.ASM compute them,
   each in single precision, with Hart's coefficients; inside one of them

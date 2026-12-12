@@ -136,27 +136,39 @@
 ; &: (BYTES . END).  & then H is HEXCON and the word OCTCNS reads, & alone
 ; or with O OCTCON; else FIN's number, an integer below 10 ONECON and up,
 ; one below 256 IN2CON and its byte, others INTCON and the word, a single
-; SNGCON and its four bytes, a double DBLCON and its eight.
+; SNGCON and its four bytes, a double DBLCON and its eight.  An overflow
+; reading it is raised again with this answer as its value.
 (def %gw-constant
   (fn (_ text i)
-    (let ((got (m86-read text i)))
-      (let ((v (first got)))
-        (pair
-          (if (int= (str-byte-ref text i) 38)
-            (pair (if (and (int< (int+ i 1) (Str8 length text))
-                           (List includes? (str-byte-ref text (int+ i 1)) (list 72 104)))
-                    %gw-hexcon %gw-octcon)
-                  (m86->bytes v))
-            (match
-              ((int= (first v) 2)
-                (let ((k (m86-integer v)))
-                  (match
-                    ((int< k 10) (list (int+ %gw-onecon k)))
-                    ((int< k 256) (list %gw-in2con k))
-                    (#t (pair %gw-intcon (m86->bytes v))))))
-              ((int= (first v) 4) (pair %gw-sngcon (m86->bytes v)))
-              (#t (pair %gw-dblcon (m86->bytes v)))))
-          (if (int= (str-byte-ref text i) 38) (rest got) (%gw-baksp text i (rest got))))))))
+    (let ((raised ()))
+      (let ((got (guard (e (if (eq? (Err label e) (lit basic-overflow))
+                             (do (set! raised e) (Assoc get (lit value) (e data)))
+                             (error e)))
+                   (m86-read text i))))
+        (let ((answer (%gw-constant-of text i got)))
+          (if (null? raised) answer
+            (Err raise (Err label raised) (Err text raised) (list (pair (lit value) answer)))))))))
+
+; The constant's bytes for GOT, (VALUE . END) read at I in TEXT
+(def %gw-constant-of
+  (fn (_ text i got)
+    (let ((v (first got)))
+      (pair
+        (if (int= (str-byte-ref text i) 38)
+          (pair (if (and (int< (int+ i 1) (Str8 length text))
+                         (List includes? (str-byte-ref text (int+ i 1)) (list 72 104)))
+                  %gw-hexcon %gw-octcon)
+                (m86->bytes v))
+          (match
+            ((int= (first v) 2)
+              (let ((k (m86-integer v)))
+                (match
+                  ((int< k 10) (list (int+ %gw-onecon k)))
+                  ((int< k 256) (list %gw-in2con k))
+                  (#t (pair %gw-intcon (m86->bytes v))))))
+            ((int= (first v) 4) (pair %gw-sngcon (m86->bytes v)))
+            (#t (pair %gw-dblcon (m86->bytes v)))))
+        (if (int= (str-byte-ref text i) 38) (rest got) (%gw-baksp text i (rest got)))))))
 
 ; The reserved words CRUNCH stores a line number after (LINRES)
 (def %gw-line-words

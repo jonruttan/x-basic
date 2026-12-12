@@ -202,6 +202,7 @@
       (%bx-program! m
         (if (= (Str8 length (Str8 trim text)) 0) kept
           (let ((line (%bx-line dialect n text)))
+            (%bx-crunch-told m (List ref 3 line))
             (List append (List filter (fn (_ l) (int< (first l) n)) kept)
                          (pair line (List filter (fn (_ l) (int< n (first l))) kept)))))))))
 
@@ -369,11 +370,12 @@
   (fn (_ m name) ((%bx-layout m (lit element-size)) (%bx-type m name))))
 
 ; A number V made fit to be stored in NAME; a string is checked and keeps
-; its place
+; its place.  A double too big for a single goes on as the kit raises it,
+; as $CSD's rounding does.
 (def %bx-fit
   (fn (_ m name v)
     (if (%bx-string-name? m name) (%bx-string-value v)
-      ((%bx-kit m (lit fit)) (%bx-type m name) (%bx-number v)))))
+      (%bx-soft m (fn (_) ((%bx-kit m (lit fit)) (%bx-type m name) (%bx-number v)))))))
 
 (def %bx-default
   (fn (_ m name)
@@ -535,15 +537,30 @@
 ; while ON ERROR is set it is an error, which the trap takes (TRAPER).
 (def %bx-soft
   (fn (_ m thunk)
-    (guard (e (let ((label (Err label e)))
-                (if (or (eq? label (lit basic-overflow)) (eq? label (lit basic-div0)))
-                  (let ((code (if (eq? label (lit basic-div0)) "/0" "OV")))
-                    (if (not (null? (m get-or () (lit on-error)))) (%bx-fail code)
-                      (do (%bx-out m ((%bx-dialect m (lit error-text)) code))
-                          (%bx-newline m)
-                          (Assoc get (lit value) (e data)))))
-                  (error e))))
+    (guard (e (if (%bx-soft? e) (%bx-told m e) (error e)))
       (thunk))))
+
+(def %bx-soft?
+  (fn (_ e) (or (eq? (Err label e) (lit basic-overflow)) (eq? (Err label e) (lit basic-div0)))))
+
+; The overflow or the division by zero E trapped when ON ERROR is set, else
+; its message printed and the value it goes on with answered
+(def %bx-told
+  (fn (_ m e)
+    (let ((code (if (eq? (Err label e) (lit basic-div0)) "/0" "OV")))
+      (if (not (null? (m get-or () (lit on-error)))) (%bx-fail code)
+        (do (%bx-say m code) (Assoc get (lit value) (e data)))))))
+
+; The message for CODE on a line of its own
+(def %bx-say
+  (fn (_ m code) (do (%bx-out m ((%bx-dialect m (lit error-text)) code)) (%bx-newline m))))
+
+; A line entered: an "Overflow" for each of its constants that overflowed,
+; as CRUNCH's FIN tells of them
+(def %bx-crunch-told
+  (fn (_ m crunched)
+    (let ((go (fn (self k) (when (int< 0 k) (do (%bx-say m "OV") (self (int- k 1)))))))
+      (go (List ref 3 crunched)))))
 
 ; The kit's operation KEY on A and B
 (def %bx-arith
@@ -593,11 +610,16 @@
                (#t (%bx-str-cmp (%bx-string a) (%bx-string b))))))
       (%bx-truth m (not (int= 0 (int& mask (match ((int< c 0) 1) ((int= c 0) 2) (#t 4)))))))))
 
-; The number at the start of TEXT, as VAL and INPUT read it, or nil
+; The number at the start of TEXT, as VAL, READ and INPUT read it, or nil.
+; An overflow is told and goes on; with REDO it is told and answers nil, as
+; INPUT asks again.
 (def %bx-value
-  (fn (_ m text)
+  (fn (_ m text . redo)
     (let ((d (m get (lit dialect))))
-      (let ((got (basic-parse-value d (basic-lex d text))))
+      (let ((got (guard (e (if (%bx-soft? e)
+                             (let ((v (%bx-told m e))) (if (null? redo) v ()))
+                             (error e)))
+                   (basic-parse-value d (basic-lex d text)))))
         (if (null? got) () (pair (%bx-eval m (first got)) (rest got)))))))
 
 ; --- USR ------------------------------------------------------------------
@@ -1097,7 +1119,7 @@
       (if (eq? (first item) (lit quoted)) ()
         (let ((text (Str8 trim (List second item))))
           (if (= (Str8 length text) 0) (%bx-kit m (lit zero))
-            (let ((got (%bx-value m text)))
+            (let ((got (if (null? at) (%bx-value m text #t) (%bx-value m text))))
               (if (or (null? got) (not (null? (rest got)))) () (first got)))))))))
 
 (def %bx-read
@@ -1846,6 +1868,7 @@
 ; line of the program has its line put back after the ready prompt.
 (def %bx-direct
   (fn (_ m text)
+    (%bx-crunch-told m (basic-crunch (m get (lit dialect)) text))
     (m set! (lit direct) (basic-parse-line (m get (lit dialect)) (basic-lex (m get (lit dialect)) text)))
     (m set! (lit line) ())
     (let ((r (%bx-guarded (fn (_) (%bx-run m (pair -1 (m get (lit direct)))))))
