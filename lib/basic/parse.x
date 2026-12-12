@@ -119,11 +119,22 @@
           (let ((text (List second (first ts))))
             (List append (basic-lex d (Str8 sub n (int- k n) text)) (rest ts))))))))
 
-; The number at TS, read by the dialect: (NUMBER . TS-LEFT), or nil
-(def %bp-read-number
+; The number at TS, read by the dialect, and the overflow it raised going
+; on, or nil: ((NUMBER . TS-LEFT) . RAISED), the first nil when TS holds no
+; number
+(def %bp-fin
   (fn (_ d ts)
-    (let ((got (((d get (lit numbers)) get (lit read)) (%bp-number-text d ts) 0)))
-      (if (null? got) () (pair (first got) (%bp-drop-chars d ts (rest got)))))))
+    (let ((reader ((d get (lit numbers)) get (lit read))) (text (%bp-number-text d ts)))
+      (let ((got (guard (e (if (eq? (Err label e) (lit basic-overflow))
+                             (pair (Assoc get (lit value) (e data)) e)
+                             (error e)))
+                   (pair (reader text 0) ()))))
+        (pair (if (null? (first got)) () (pair (first (first got)) (%bp-drop-chars d ts (rest (first got)))))
+              (rest got))))))
+
+; The number at TS: (NUMBER . TS-LEFT), or nil.  An overflow goes on with
+; the number it gives; CRUNCH tells of it as the line is entered.
+(def %bp-read-number (fn (_ d ts) (first (%bp-fin d ts))))
 
 (def %bp-number
   (fn (_ d ts)
@@ -308,16 +319,20 @@
 (def basic-parse-expr (fn (_ d ts) (%bp-level d ts %bp-eqv (list "IMP"))))
 
 ; A number at TS with its sign, as FIN reads one from DATA, INPUT or VAL:
-; (NUMBER . TS-LEFT), or nil when TS holds none
+; (NUMBER . TS-LEFT), or nil when TS holds none.  An overflow reading it is
+; raised again with this answer as its value.
 (def basic-parse-value
   (fn (_ d ts)
     (let ((neg (%bp-kw? ts "-")))
       (let ((ts (if (or neg (%bp-kw? ts "+")) (rest ts) ts)))
         (if (not (or (%bp-digit? (%bp-byte ts)) (%bp-c? ts ".") (%bp-c? ts "&"))) ()
-          (let ((got (%bp-read-number d ts)))
-            (if (null? got) ()
-              (pair (if neg (list (lit neg) (list (lit num) (first got))) (list (lit num) (first got)))
-                    (rest got)))))))))
+          (let ((fin (%bp-fin d ts)))
+            (let ((got (first fin)) (raised (rest fin)))
+              (if (null? got) ()
+                (let ((answer (pair (if neg (list (lit neg) (list (lit num) (first got))) (list (lit num) (first got)))
+                                    (rest got))))
+                  (if (null? raised) answer
+                    (Err raise (Err label raised) (Err text raised) (list (pair (lit value) answer)))))))))))))
 
 ; --- DATA and INPUT items -------------------------------------------------
 

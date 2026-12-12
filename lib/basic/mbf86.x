@@ -1046,14 +1046,23 @@
 ; the last byte taken.  Blanks are skipped; a sign leads; digits make an
 ; integer, a single past 32767 or at a point or E, a double from the eighth
 ; digit or at D or #; ! makes a single and % is taken; E and D take an
-; exponent, but not an E that starts ELSE or EQV.
+; exponent, but not an E that starts ELSE or EQV.  FIN reads in the
+; once-only overflow mode: an overflow goes on with the largest number, and
+; the number read, past one or more, raises 'basic-overflow once with
+; (VALUE . END) as its value.
 (def m86-read
   (fn (_ text i)
-    (let ((n (Str8 length text)))
+    (let ((n (Str8 length text)) (o (Vector make 1 #f)))
       (let ((at (fn (_ j) (if (int< j n) (str-byte-ref text j) 0)))
             (skip (fn (self j)
                     (if (and (int< j n) (List includes? (str-byte-ref text j) (list 32 9 10)))
-                      (self (int+ j 1)) j))))
+                      (self (int+ j 1)) j)))
+            ; what THUNK answers, an overflow in it noted in O and gone on from
+            (soft (fn (_ thunk)
+                    (guard (e (if (eq? (Err label e) (lit basic-overflow))
+                                (do (Vector set! 0 #t o) (Assoc get (lit value) (e data)))
+                                (error e)))
+                      (thunk)))))
         (let ((j0 (skip i)))
           (if (int= (at j0) 38) (%m86-radix text (int+ j0 1))
             (let ((neg (int= (at j0) 45))
@@ -1061,7 +1070,8 @@
               ; the number with its exponent K and AFTER digits past the point
               (let ((fine (fn (_ v k after)
                             (let ((x (int- k after)))
-                              (if (int= x 0) v (%m86-scale10 v x)))))
+                              (if (int= x 0) v (soft (fn (_) (%m86-scale10 v x)))))))
+                    (single (fn (_ v) (soft (fn (_) (m86->single v)))))
                     (done (fn (_ v)
                             (let ((v (if neg (m86-neg v) v)))
                               (if (and (int= (first v) 4) (int= (m86-cmp v (m86-int -32768)) 0))
@@ -1082,7 +1092,8 @@
                               (let ((c (at j)))
                                 (match
                                   ((%m86-digit? c)
-                                    (self (skip (int+ j 1)) (%m86-fidig v (int- c 48)) point (if point (int+ after 1) after)))
+                                    (self (skip (int+ j 1)) (soft (fn (_) (%m86-fidig v (int- c 48))))
+                                          point (if point (int+ after 1) after)))
                                   ((int= c 46)
                                     (if point (pair (done (fine v 0 after)) j)
                                       (self (skip (int+ j 1)) (if (int= (first v) 2) (%m86-flt (m86-integer v)) v) #t after)))
@@ -1090,15 +1101,19 @@
                                     (if (List includes? (at (skip (int+ j 1))) (list 76 108 81 113))
                                       (pair (done (fine v 0 after)) j)
                                       (let ((got (exponent (int+ j 1))))
-                                        (pair (done (fine (if (int= (first v) 8) v (m86->single v)) (first got) after)) (rest got)))))
+                                        (pair (done (fine (if (int= (first v) 8) v (single v)) (first got) after)) (rest got)))))
                                   ((or (int= c 68) (int= c 100))
                                     (let ((got (exponent (int+ j 1))))
                                       (pair (done (fine (m86->double v) (first got) after)) (rest got))))
                                   ((int= c 37) (pair (done (fine v 0 after)) (int+ j 1)))
                                   ((int= c 35) (pair (done (fine (m86->double v) 0 after)) (int+ j 1)))
-                                  ((int= c 33) (pair (done (fine (m86->single v) 0 after)) (int+ j 1)))
+                                  ((int= c 33) (pair (done (fine (single v) 0 after)) (int+ j 1)))
                                   (#t (pair (done (fine v 0 after)) j)))))))
-                    (go j1 (m86-int 0) #f 0)))))))))))
+                    (let ((got (go j1 (m86-int 0) #f 0)))
+                      (if (not (Vector ref 0 o)) got
+                        (let ((v (first got)))
+                          (Err raise (lit basic-overflow) (%m86-sign-text (first v) (%m86-neg? v))
+                            (list (pair (lit value) got))))))))))))))))
 
 (provide basic/mbf86
   m86-int m86-kind m86-integer m86-zero? m86-infinity m86-raise m86->single m86->double m86-cint m86-floor

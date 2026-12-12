@@ -225,8 +225,9 @@
             (List append (%basic-read dialect (Str8 sub n (int- k n) text)) (rest toks))))))))
 
 ; TEXT, a stored line after its number, as CRUNCH stores it: (BYTES STRS
-; DATAS), BYTES the line's bytes, STRS the offset of each string constant's
-; first byte (past its quote) in order, and DATAS each DATA item's.  A
+; DATAS OVERFLOWS), BYTES the line's bytes, STRS the offset of each string
+; constant's first byte (past its quote) in order, DATAS each DATA item's,
+; and OVERFLOWS how many constants overflowed, each going on.  A
 ; reserved word is its token; ? is PRINT's; a remark, a string and DATA's
 ; items to the colon are copied; the dialect's words that CRUNCH puts a
 ; colon before have one, and ' is stored as :REM'.  A dialect with a
@@ -245,6 +246,7 @@
       (out set! (lit bytes) ())
       (out set! (lit strs) ())
       (out set! (lit datas) ())
+      (out set! (lit overflows) 0)
       (out set! (lit at) 0)
       (let ((put (fn (_ byte)
                    (out set! (lit bytes) (pair byte (out get (lit bytes))))
@@ -300,8 +302,12 @@
                                 ((or (int= b 38)
                                      (and (eq? donum (lit float)) (or (int= b 46) (%basic-digit? b)))
                                      (and (eq? donum (lit line)) (%basic-digit? b)))
-                                  (let ((got ((if (int= b 38) constant (if (eq? donum (lit line)) line-number constant))
-                                               (%basic-joined toks) 0)))
+                                  (let ((got (guard (e (if (eq? (Err label e) (lit basic-overflow))
+                                                         (do (out set! (lit overflows) (int+ (out get (lit overflows)) 1))
+                                                             (Assoc get (lit value) (e data)))
+                                                         (error e)))
+                                               ((if (int= b 38) constant (if (eq? donum (lit line)) line-number constant))
+                                                 (%basic-joined toks) 0))))
                                     (put-all (first got))
                                     (self (%basic-drop dialect toks (rest got))
                                           (if (eq? donum (lit name)) (lit float) donum))))
@@ -313,7 +319,8 @@
               (go (%basic-go-words dialect (%basic-read dialect text)) (lit float)))
             (list (List reverse (out get (lit bytes)))
                   (List reverse (out get (lit strs)))
-                  (List reverse (out get (lit datas))))))))))
+                  (List reverse (out get (lit datas)))
+                  (out get (lit overflows)))))))))
 
 ; The text of crunched BYTES, each token its reserved word, as LIST prints
 ; it; a byte that starts no token is kept
