@@ -152,6 +152,14 @@ way (`lib/basic/gwbasic.x`), run by the same machine with
   trailing `-`, `**`, `$$`, `**$` and `^^^^`; `!`, `\ \` and `&`; `_`;
   the format again while values are left. Each number is built as PUFOUT
   builds it in FBUFF, a `%` ahead of one too wide for its field.
+- **Files.** Sequential files as GIO86.ASM, GIODSK.ASM and DSKCOM.ASM
+  keep them: `OPEN` in both forms for input, output and append, `CLOSE`,
+  `PRINT #`, `WRITE #`, `INPUT #`, `LINE INPUT #` and `EOF`. A file has
+  no line width; each line ends in a carriage return and a line feed, and
+  `CLOSE` writes a Control-Z after the text, where a read ends. A name is
+  the host's path from the current directory, as it is typed. `CLEAR`,
+  `RUN`, `NEW`, a line entered and `END` close the files; random files
+  are not here yet.
 - **Errors.** `ON ERROR GOTO`, `RESUME` (the erring statement, `NEXT` or
   a line), `ERROR` and the numbers `ERR` and `ERL` give, as GWMAIN.ASM
   traps them: the line typed is trapped too (`ERL` 65535), an error in
