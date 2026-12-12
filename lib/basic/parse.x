@@ -197,7 +197,8 @@
         (pair "HEX$" (list 1)) (pair "OCT$" (list 1)) (pair "SPACE$" (list 1))
         (pair "STRING$" (list 2)) (pair "INSTR" (list 2 3))
         (pair "MKI$" (list 1)) (pair "MKS$" (list 1)) (pair "MKD$" (list 1))
-        (pair "CVI" (list 1)) (pair "CVS" (list 1)) (pair "CVD" (list 1))))
+        (pair "CVI" (list 1)) (pair "CVS" (list 1)) (pair "CVD" (list 1))
+        (pair "EOF" (list 1))))
 
 (def %bp-primary
   (fn (_ d ts)
@@ -542,6 +543,72 @@
                       (pair (list (list (lit write) (List reverse (pair (first got) acc)))) (rest got)))))))
         (go ts ())))))
 
+; --- files ----------------------------------------------------------------
+
+; Whether TS starts with a file number's # (a file statement's FILGET)
+(def %bp-file? (fn (_ d ts) (and (d get-or #f (lit files)) (%bp-c? ts "#"))))
+
+; A file number, its # optional (POFNUM): (FORMULA . TS-LEFT)
+(def %bp-file-number
+  (fn (_ d ts) (basic-parse-expr d (if (%bp-c? ts "#") (rest ts) ts))))
+
+; A file number with its # and the comma after it (FILGET): (FORMULA .
+; TS-LEFT)
+(def %bp-file-comma
+  (fn (_ d ts)
+    (let ((got (basic-parse-expr d (%bp-expect-c ts "#"))))
+      (pair (first got) (%bp-expect-c (rest got) ",")))))
+
+; TS past the letters of WORD, read as SYNCHR reads them one at a time,
+; whatever tokens they are in
+(def %bp-letters
+  (fn (_ d ts word)
+    (if (%bp-letters? ts word) (%bp-drop-chars d ts (Str8 length word)) (%bp-fail))))
+
+; Whether the letters at TS start with WORD's
+(def %bp-letters?
+  (fn (_ ts word)
+    (let ((go (fn (self ts text)
+                (if (or (null? ts) (not (int< (Str8 length text) (Str8 length word))))
+                  (Str8 starts? word text)
+                  (self (rest ts) (Str8 append text (List second (first ts))))))))
+      (go ts ""))))
+
+; OPEN MODE, [#]N, NAME [, LENGTH], or OPEN NAME [FOR mode] AS [#]N [LEN =
+; LENGTH], the mode INPUT, OUTPUT or APPEND, random with no FOR: (open
+; MODE NAME N LENGTH), MODE the formula of the first form or the mode's
+; word, LENGTH nil when none is given
+(def %bp-open
+  (fn (_ d ts)
+    (let ((first-e (basic-parse-expr d ts)))
+      (if (%bp-c? (rest first-e) ",")
+        (let ((n (%bp-file-number d (rest (rest first-e)))))
+          (let ((name (basic-parse-expr d (%bp-expect-c (rest n) ","))))
+            (let ((len (if (%bp-c? (rest name) ",") (basic-parse-expr d (rest (rest name))) (pair () (rest name)))))
+              (pair (list (list (lit open) (first first-e) (first name) (first n) (first len))) (rest len)))))
+        (let ((mode (let ((ts (rest first-e)))
+                      (if (not (%bp-kw? ts "FOR")) (pair (lit random) ts)
+                        (let ((ts (rest ts)))
+                          (match
+                            ((%bp-kw? ts "INPUT") (pair (lit input) (rest ts)))
+                            ((%bp-letters? ts "A") (pair (lit append) (%bp-letters d ts "APPEND")))
+                            (#t (pair (lit output) (%bp-letters d ts "OUTPUT")))))))))
+          (let ((n (%bp-file-number d (%bp-letters d (rest mode) "AS"))))
+            (let ((len (if (and (eq? (first mode) (lit random)) (%bp-kw? (rest n) "LEN"))
+                         (basic-parse-expr d (%bp-expect-kw (rest (rest n)) "="))
+                         (pair () (rest n)))))
+              (pair (list (list (lit open) (first mode) (first first-e) (first n) (first len))) (rest len)))))))))
+
+; CLOSE [[#]N [, [#]N]...]: (close NS), NS nil for every file
+(def %bp-close
+  (fn (_ d ts)
+    (if (%bp-end? ts) (pair (list (list (lit close) ())) ts)
+      (let ((go (fn (self ts acc)
+                  (let ((got (%bp-file-number d ts)))
+                    (if (%bp-c? (rest got) ",") (self (rest (rest got)) (pair (first got) acc))
+                      (pair (list (list (lit close) (List reverse (pair (first got) acc)))) (rest got)))))))
+        (go ts ())))))
+
 ; LIST, LIST N, LIST N-, LIST -M, LIST N-M
 (def %bp-list
   (fn (_ d ts)
@@ -702,9 +769,12 @@
                 ; this one's yet
                 ((List includes? word (d get-or () (lit todo-words))) (pair (list (list (lit todo) word)) ()))
                 ((not (null? bare)) (pair (list (list (rest bare))) ts))
+                ; PRINT, or PRINT #N, to a file: (print ITEMS N), N nil
+                ; for the screen
                 ((str=? word "PRINT")
-                  (let ((got (%bp-print-items d ts)))
-                    (pair (list (list (lit print) (first got))) (rest got))))
+                  (let ((file (if (%bp-file? d ts) (%bp-file-comma d ts) (pair () ts))))
+                    (let ((got (%bp-print-items d (rest file))))
+                      (pair (list (list (lit print) (first got) (first file))) (rest got)))))
                 ((str=? word "LET") (%bp-assign d ts))
                 ((str=? word "GOTO") (%bp-jump d ts (lit goto)))
                 ((str=? word "GOSUB") (%bp-jump d ts (lit gosub)))
@@ -717,9 +787,25 @@
                 ((str=? word "READ")
                   (let ((got (%bp-targets d ts)))
                     (pair (list (list (lit read) (first got))) (rest got))))
+                ; INPUT #N, and LINE INPUT #N, read a file: (input-file N
+                ; TARGETS) and (line-input-file N TARGET)
+                ((and (str=? word "INPUT") (%bp-file? d ts))
+                  (let ((file (%bp-file-comma d ts)))
+                    (let ((got (%bp-targets d (rest file))))
+                      (pair (list (list (lit input-file) (first file) (first got))) (rest got)))))
                 ((str=? word "INPUT") (%bp-input d ts))
+                ((and (str=? word "LINE") (%bp-kw? ts "INPUT") (%bp-file? d (rest ts)))
+                  (let ((file (%bp-file-comma d (rest ts))))
+                    (let ((got (%bp-target d (rest file))))
+                      (pair (list (list (lit line-input-file) (first file) (first got))) (rest got)))))
                 ((and (str=? word "LINE") (%bp-kw? ts "INPUT")) (%bp-line-input d (rest ts)))
-                ((str=? word "WRITE") (%bp-write d ts))
+                ; WRITE, or WRITE #N, to a file: (write FORMULAS N)
+                ((str=? word "WRITE")
+                  (let ((file (if (%bp-file? d ts) (%bp-file-comma d ts) (pair () ts))))
+                    (let ((got (%bp-write d (rest file))))
+                      (pair (list (List append (first (first got)) (list (first file)))) (rest got)))))
+                ((and (str=? word "OPEN") (d get-or #f (lit files))) (%bp-open d ts))
+                ((and (str=? word "CLOSE") (d get-or #f (lit files))) (%bp-close d ts))
                 ((and (str=? word "MID$") (d get-or #f (lit mid-statement))) (%bp-mid d ts))
                 ((str=? word "RUN")
                   (if (%bp-end? ts) (pair (list (list (lit run) ())) ts) (%bp-jump d ts (lit run))))
