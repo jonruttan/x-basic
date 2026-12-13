@@ -42,7 +42,8 @@
 (import basic/files
   files-sector files-open files-mode files-col files-col! files-write! files-byte files-back! files-end?
   files-size files-loc files-length files-block files-block! files-get files-put! files-close!
-  files-wild? files-matching files-named files-shown files-file? files-there? files-kill! files-rename!)
+  files-wild? files-matching files-named files-shown files-file? files-there? files-kill! files-rename!
+  files-write-bytes! files-binary-byte)
 (import basic/cpu cpu-make cpu-call!)
 (import basic/parse basic-parse-line basic-parse-value basic-items)
 (import basic/mem
@@ -1285,8 +1286,12 @@
                   (when (int< (files-block g) a) (files-block! g (int+ (files-block g) k)))))
               (files keys))))))))
 
+; Every file closed (CLSALL), none while a LOAD with ,R keeps them open
+; (NLONLY)
 (def %bx-close-all!
-  (fn (_ m) (List for-each (fn (_ n) (%bx-close-file! m n)) ((m get (lit files)) keys))))
+  (fn (_ m)
+    (unless (m get-or #f (lit keep-files))
+      (List for-each (fn (_ n) (%bx-close-file! m n)) ((m get (lit files)) keys)))))
 
 ; CLOSE: the files NS number, every file when NS is nil; one not open is
 ; passed over (CLSFIL)
@@ -1918,20 +1923,27 @@
         (%bx-tape-error m)))))
 
 ; The lines of program BYTES, as LNKPRG walks them to a link whose high
-; byte is zero, each line's text its tokens spelled out
-(def %bx-tape-lines
+; byte is zero, each line's text its tokens spelled out: by the dialect's
+; LIST where it spells crunched bytes, and to its end as the dialect's
+; line-cut finds it, else at the first zero
+(def %bx-program-lines
   (fn (_ m bytes)
     (let ((dialect (m get (lit dialect))))
       ; (TEXT . AFTER): the bytes up to a zero, and those past it
-      (let ((upto (fn (self bs acc)
-                    (match
-                      ((null? bs) (pair (List reverse acc) ()))
-                      ((int= (first bs) 0) (pair (List reverse acc) (rest bs)))
-                      (#t (self (rest bs) (pair (first bs) acc)))))))
+      (let ((upto (dialect get-or
+                    (fn (_ bs)
+                      (let ((go (fn (self bs acc)
+                                  (match
+                                    ((null? bs) (pair (List reverse acc) ()))
+                                    ((int= (first bs) 0) (pair (List reverse acc) (rest bs)))
+                                    (#t (self (rest bs) (pair (first bs) acc)))))))
+                        (go bs ())))
+                    (lit line-cut)))
+            (spell (dialect get-or (fn (_ bs) (basic-detokenize dialect bs)) (lit list-text))))
         (let ((go (fn (self bs acc)
                     (if (or (int< (List length bs) 4) (int= (List second bs) 0)) (List reverse acc)
-                      (let ((cut (upto (List drop 4 bs) ())))
-                        (let ((text (basic-detokenize dialect (first cut))))
+                      (let ((cut (upto (List drop 4 bs))))
+                        (let ((text (spell (first cut))))
                           (self (rest cut)
                             (pair (%bx-line dialect (int+ (List third bs) (int* 256 (List ref 3 bs))) text)
                                   acc))))))))
@@ -1944,9 +1956,126 @@
   (fn (_ m)
     (let ((got (tape-load (m get (lit tape)))))
       (if (null? got) (%bx-tape-error m)
-        (do (%bx-program! m (%bx-tape-lines m (first got)))
+        (do (%bx-program! m (%bx-program-lines m (first got)))
             (%bx-out m "LOADED")
             (lit loaded))))))
+
+; --- programs on disk: SAVE, LOAD, RUN and MERGE ------------------------
+
+; The host path of the program file the string V names (PRGFIL): its name
+; as OPEN takes it, ?NM for none, and ".BAS" after one with no dot
+; (NAMBAS)
+(def %bx-program-path
+  (fn (_ m v)
+    (let ((bytes (%bx-string v)))
+      (when (null? bytes) (%bx-fail "NM"))
+      (Str8 append (m get (lit file-prefix)) (%bx-file-name v)
+        (if (List includes? 46 bytes) "" ".BAS")))))
+
+; SAVE E [,A]: the program written to the file E names, ?AO when that is
+; open: with A as LIST spells it, else binary, 255 and then its bytes from
+; TXTTAB to VARTAB (BINSAV).  CLOSE writes a Control-Z after either
+; (DSKCLS).  The run goes on.
+(def %bx-save-file
+  (fn (_ m e opt)
+    (let ((path (%bx-program-path m (%bx-eval m e))))
+      (when (eq? opt (lit p)) (%bx-todo "SAVE with ,P"))
+      (%bx-not-open! m path)
+      (let ((f (files-open path (lit output) 0)))
+        (when (str? f) (%bx-fail f))
+        (guard (x (do (files-close! f) (error x)))
+          (if (eq? opt (lit a))
+            (%bx-to-file m f (fn (_) (%bx-list m () ()) (%bx-fresh m)))
+            (let ((mem (%bx-mem m)) (start (%bx-dialect m (lit txttab))))
+              (files-write-bytes! f (pair 255 (mem-read mem start (int- (mem-at mem (lit vartab)) start)))))))
+        (files-close! f)
+        ()))))
+
+; The next program line of F as DSKCHI reads one, (BYTES . MORE): to a
+; carriage return, one just after a line feed passed over, and a line
+; feed that would start the line passed over; ?BO past BUFLEN's 255
+; bytes.  MORE is #f at the file's end, the bytes before it dropped
+; (INCHR).
+(def %bx-file-line
+  (fn (_ f)
+    (let ((go (fn (self acc k)
+                (let ((c (files-byte f)))
+                  (match
+                    ((int< c 0) (pair () #f))
+                    ((and (int= c 13) (not (and (not (null? acc)) (int= (first acc) 10))))
+                      (pair (List reverse acc) #t))
+                    ((int= c 13) (self acc k))
+                    ((int= k 255) (%bx-fail "BO"))
+                    ((and (int= c 10) (null? acc)) (self acc k))
+                    (#t (self (pair c acc) (int+ k 1))))))))
+      (go () 0))))
+
+; F's lines entered as MAIN takes a line typed (MAINGO): one with a number
+; stored, a blank one passed over, any other ?FD (DIRDO)
+(def %bx-enter-file!
+  (fn (self m f)
+    (let ((got (%bx-file-line f)))
+      (when (rest got)
+        (let ((text (bytes->str (first got))))
+          (unless (%bx-blank? text)
+            (let ((line (%bx-numbered m text)))
+              (when (null? line) (%bx-fail "FD"))
+              (%bx-store! m (first line) (rest line)))))
+        (self m f)))))
+
+; The rest of F the program's bytes from TXTTAB (FSTLOD), relinked; ?OM
+; when they reach FRETOP less 86, the program left empty (OUTLOD)
+(def %bx-binary-load!
+  (fn (_ m f)
+    (let ((mem (%bx-mem m)) (start (%bx-dialect m (lit txttab))))
+      (let ((room (int- (int- (mem-at mem (lit fretop)) 86) start)))
+        (let ((go (fn (self k acc)
+                    (if (int= k room) (%bx-fail "OM")
+                      (let ((c (files-binary-byte f)))
+                        (if (int< c 0) (List reverse acc) (self (int+ k 1) (pair c acc))))))))
+          (%bx-program! m (%bx-program-lines m (go 0 ()))))))))
+
+; The program read from F: none when it is empty, binary after a first
+; byte of 255, else its lines entered.  A protected one (254) is not here
+; yet.
+(def %bx-read-program!
+  (fn (_ m f)
+    (let ((b (files-byte f)))
+      (match
+        ((int< b 0) ())
+        ((int= b 255) (%bx-binary-load! m f))
+        ((int= b 254) (%bx-todo "LOAD of a protected program"))
+        (#t (do (files-back! f b) (%bx-enter-file! m f)))))))
+
+; LOAD E [,R] and RUN E [,R] (LRUN): the file E names opened, the program
+; cleared and every file closed, none with ,R (NLONLY), and the program
+; read.  RUN and ,R then run it from its start; LOAD alone ends at the
+; ready prompt, with nothing to continue.
+(def %bx-load-file
+  (fn (_ m e run keep)
+    (let ((f (files-open (%bx-program-path m (%bx-eval m e)) (lit input) 0)))
+      (when (str? f) (%bx-fail f))
+      (let ((done (fn (_) (files-close! f) (m set! (lit keep-files) #f))))
+        (m set! (lit keep-files) keep)
+        (guard (x (do (done) (error x)))
+          (do (%bx-program! m ()) (%bx-read-program! m f)))
+        (done)
+        (if (and run (int< 0 (Vector length (m get (lit prog))))) (%bx-at-line m 0) (lit ended))))))
+
+; MERGE E: the lines of the file E names entered among the program's
+; (OKGETM); a binary or protected file is ?BM.  The ready prompt follows.
+(def %bx-merge-file
+  (fn (_ m e)
+    (let ((f (files-open (%bx-program-path m (%bx-eval m e)) (lit input) 0)))
+      (when (str? f) (%bx-fail f))
+      (guard (x (do (files-close! f) (error x)))
+        (let ((b (files-byte f)))
+          (unless (int< b 0)
+            (when (or (int= b 255) (int= b 254)) (%bx-fail "BM"))
+            (files-back! f b)
+            (%bx-enter-file! m f))))
+      (files-close! f)
+      (lit ended))))
 
 (def %bx-cont
   (fn (_ m index)
@@ -2162,6 +2291,9 @@
         ((eq? tag (lit new)) (%bx-new m))
         ((eq? tag (lit save)) (%bx-save m))
         ((eq? tag (lit load)) (%bx-load m))
+        ((eq? tag (lit save-file)) (%bx-save-file m (List second st) (List third st)))
+        ((eq? tag (lit load-file)) (%bx-load-file m (List second st) (List third st) (List ref 3 st)))
+        ((eq? tag (lit merge-file)) (%bx-merge-file m (List second st)))
         ((eq? tag (lit cont)) (%bx-cont m index))
         ; EDIT N, or EDIT . for DOT: N made DOT, then ?US when there is no
         ; line N, else the run ends there and the line is put back to be
@@ -2247,6 +2379,8 @@
                             ((null? r) (self (pair index (rest sts))))
                             ((eq? r (lit next-line)) (self (%bx-next-line m index)))
                             ((eq? r (lit loaded)) r)
+                            ; a program replaced: its end, with nothing to continue
+                            ((eq? r (lit ended)) (lit end))
                             ((eq? r (lit edit)) r)
                             ((or (eq? r (lit end)) (eq? r (lit stop)))
                               (do (m set! (lit cont) (pair index (rest sts))) r))
@@ -2359,16 +2493,16 @@
         (%bx-report m r)
         (%bx-ready m)))))
 
-; A line stored when it starts with a line number no greater than the
-; dialect's last, else run.  The digits and the blanks after them are the
-; number, as LINGET reads them.
-(def %bx-typed
+; TEXT as a line of the program: (N . REST) when it starts with a line
+; number no greater than the dialect's last, else nil.  The digits and
+; the blanks after them are the number, as LINGET reads them.
+(def %bx-numbered
   (fn (_ m text)
     (let ((n (Str8 length text)))
       (let ((skip (fn (self i) (if (and (int< i n) (int= (str-byte-ref text i) 32)) (self (int+ i 1)) i))))
         (let ((start (skip 0)))
-          (if (and (int< start n)
-                   (not (int< (str-byte-ref text start) 48)) (not (int< 57 (str-byte-ref text start))))
+          (when (and (int< start n)
+                     (not (int< (str-byte-ref text start) 48)) (not (int< 57 (str-byte-ref text start))))
             (let ((go (fn (self i k)
                         (match
                           ((not (int< i n)) (pair k i))
@@ -2377,10 +2511,14 @@
                             (self (int+ i 1) (int+ (int* k 10) (int- (str-byte-ref text i) 48))))
                           (#t (pair k i))))))
               (let ((got (go start 0)))
-                (if (not (int< (%bx-dialect m (lit line-max)) (first got)))
-                  (%bx-stored m (first got) (Str8 sub (rest got) (int- n (rest got)) text))
-                  (%bx-direct m text))))
-            (%bx-direct m text)))))))
+                (when (not (int< (%bx-dialect m (lit line-max)) (first got)))
+                  (pair (first got) (Str8 sub (rest got) (int- n (rest got)) text)))))))))))
+
+; A line stored when it starts with a line number, else run
+(def %bx-typed
+  (fn (_ m text)
+    (let ((got (%bx-numbered m text)))
+      (if (null? got) (%bx-direct m text) (%bx-stored m (first got) (rest got))))))
 
 ; --- starting up ----------------------------------------------------------
 
