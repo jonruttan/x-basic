@@ -1,26 +1,31 @@
 ; # x-basic -- BASIC on x-lang
 ;
-; ## lib/basic/files.x -- a sequential file a program opens
+; ## lib/basic/files.x -- a file a program opens
 ;
 ; @author [Jon Ruttan](jonruttan@gmail.com)
 ; @copyright 2026 Jon Ruttan
 ; @license MIT No Attribution (MIT-0)
 ;
-; A sequential file as GW-BASIC's disk driver keeps one (GIODSK.ASM): read
-; from the host a buffer at a time, and written as it is printed.  A read
-; ends at the file's physical end or at a Control-Z (DSKSIN), and every
-; read after it ends there too (INCHSI's INCEOF).  CLOSE writes a
-; Control-Z after what was written (DSKCLS).  OPEN for append writes from
-; the file's first Control-Z, or its end where it has none (APPFIN).
+; A file as GW-BASIC's disk driver keeps one (GIODSK.ASM), its bytes those
+; of the host's file.  A sequential file is read from the host a sector at
+; a time and written as it is printed.  A read ends at the file's physical
+; end or at a Control-Z (DSKSIN), and every read after it ends there too
+; (INCHSI's INCEOF).  CLOSE writes a Control-Z after what was written
+; (DSKCLS).  OPEN for append writes from the file's first Control-Z, or its
+; end where it has none (APPFIN).  A random file is read and written a
+; record at a time (DSKRND); a record past the end reads as zeros.
 
 (module basic/files)
 (import x/type/list)
 (import x/type/str)
 (import x/type/dict)
+(import x/type/err)
 (import x/sys/file)
-(import x/core/doors int+ int< int= str-make str-byte-ref str-byte-len)
+(import basic/term basic-zeros-to)
+(import x/core/doors int+ int- int* int/ int% int< int= str-make str-byte-ref str-byte-len)
 
-(def %files-size 512)
+; DATPSC, the bytes of a sector (OEM.H)
+(def files-sector 128)
 
 ; ASCCTZ, the byte that ends a file's text
 (def %files-ctl-z 26)
@@ -30,16 +35,24 @@
     (let ((f (Dict make)))
       (f set! (lit fd) fd)
       (f set! (lit mode) mode)
-      (f set! (lit buf) (if (eq? mode (lit input)) (str-make %files-size) ()))
+      (f set! (lit buf) (if (eq? mode (lit input)) (str-make files-sector) ()))
       (f set! (lit n) 0)
       (f set! (lit i) 0)
       ; a byte read from the host to look at and not yet taken, a byte
       ; put back by the reader (BAKCHR), and whether a read found the end
+      ; (F_ORCT 0)
       (f set! (lit ahead) ())
       (f set! (lit back) ())
       (f set! (lit eof) #f)
-      ; the print position (F_POS)
+      ; the print position (F_POS); the sectors read, and the bytes
+      ; written from the start of a sector, which F_CLOC counts; the last
+      ; record a random file read or wrote (FD_LOG)
       (f set! (lit col) 0)
+      (f set! (lit reads) 0)
+      (f set! (lit written) 0)
+      (f set! (lit log) 0)
+      (f set! (lit length) 0)
+      (f set! (lit block) 0)
       f)))
 
 ; The next byte from the host, -1 at the physical end
@@ -49,7 +62,8 @@
       (if (not (null? a)) (do (f set! (lit ahead) ()) a)
         (do
           (unless (int< (f get (lit i)) (f get (lit n)))
-            (let ((k (File read (f get (lit fd)) (f get (lit buf)) %files-size)))
+            (let ((k (File read (f get (lit fd)) (f get (lit buf)) files-sector)))
+              (f set! (lit reads) (int+ (f get (lit reads)) 1))
               (f set! (lit n) (if (int< k 0) 0 k))
               (f set! (lit i) 0)))
           (if (int< (f get (lit i)) (f get (lit n)))
@@ -72,28 +86,38 @@
               (File close fd)
               k)))))))
 
-; PATH opened for MODE, input, output or append: the file, or the code of
-; the error the open raises.  An input file that is not there is FF; a
-; file that cannot be made is FL, the error C_MAKE's failure gives.  An
-; append file that is not there is made as output is (OPNFIL).
+; PATH opened for MODE, input, output, append or random: the file, or the
+; code of the error the open raises.  An input file that is not there is
+; FF; a file that cannot be made is FL, the error C_MAKE's failure gives.
+; An append or random file that is not there is made (OPNFIL).  Append
+; writes on in the sector its text ends in.  A random file's records are
+; LENGTH bytes.
 (def files-open
-  (fn (_ path mode)
+  (fn (_ path mode length)
     (match
       ((eq? mode (lit input))
         (let ((fd (File open path 'rdonly)))
           (if (int< fd 0) "FF" (%files-make fd mode))))
+      ((eq? mode (lit random))
+        (let ((fd (File open path (list 'rdwr 'creat))))
+          (if (int< fd 0) "FL"
+            (let ((f (%files-make fd mode)))
+              (f set! (lit length) length)
+              f))))
       ((and (eq? mode (lit append)) (File exists? path))
         (let ((end (%files-text-end path)))
           (let ((fd (if (int< end 0) -1 (File open path 'wronly))))
             (if (int< fd 0) "FL"
               (do (File truncate fd end)
                   (File seek fd end)
-                  (%files-make fd (lit output)))))))
+                  (let ((f (%files-make fd (lit output))))
+                    (f set! (lit written) (int% end files-sector))
+                    f))))))
       (#t
         (let ((fd (File open path (list 'wronly 'creat 'trunc))))
           (if (int< fd 0) "FL" (%files-make fd (lit output))))))))
 
-; Input or output, as the file was opened; append is output
+; Input, output or random, as the file was opened; append is output
 (def files-mode (fn (_ f) (f get (lit mode))))
 
 ; F's print position, and it set to COL
@@ -102,7 +126,9 @@
 
 ; TEXT written to F
 (def files-write!
-  (fn (_ f text) (File write (f get (lit fd)) text (str-byte-len text))))
+  (fn (_ f text)
+    (File write (f get (lit fd)) text (str-byte-len text))
+    (f set! (lit written) (int+ (f get (lit written)) (str-byte-len text)))))
 
 ; The next byte F reads, -1 at its end
 (def files-byte
@@ -121,17 +147,105 @@
 (def files-back! (fn (_ f b) (f set! (lit back) b)))
 
 ; Whether F is at its end (EOF, DSKEOF): not with a byte put back; else
-; when a read found the end, or the next byte is a Control-Z or there is
-; none
+; when a read found the end, or for a sequential file when the next byte
+; is a Control-Z or there is none
 (def files-end?
   (fn (_ f)
     (match
       ((not (null? (f get (lit back)))) #f)
       ((f get (lit eof)) #t)
+      ((eq? (f get (lit mode)) (lit random)) #f)
       (#t
         (let ((c (%files-raw f)))
           (f set! (lit ahead) c)
           (or (int< c 0) (int= c %files-ctl-z)))))))
+
+; The host file's size in bytes (LOF)
+(def files-size
+  (fn (_ f)
+    (let ((fd (f get (lit fd))))
+      (let ((at (File tell fd)))
+        (let ((size (File seek fd 0 'end)))
+          (File seek fd at)
+          size)))))
+
+; LOC: for a random file the last record read or written; else the
+; sectors read, the first as the file opens, or the sectors written
+(def files-loc
+  (fn (_ f)
+    (match
+      ((eq? (f get (lit mode)) (lit random)) (f get (lit log)))
+      ((eq? (f get (lit mode)) (lit input)) (let ((k (f get (lit reads)))) (if (int< k 1) 1 k)))
+      (#t (int/ (f get (lit written)) files-sector)))))
+
+; A random file's record length (FD_SIZ), and the address of its block in
+; the machine's memory, which the machine keeps
+(def files-length (fn (_ f) (f get (lit length))))
+(def files-block (fn (_ f) (f get (lit block))))
+(def files-block! (fn (_ f a) (f set! (lit block) a)))
+
+; N bytes of F's from byte AT, those past its end zeros ($READS zeroes the
+; sector before it reads): a list
+(def %files-read-at
+  (fn (_ f at n)
+    (let ((fd (f get (lit fd))) (buf (str-make n)))
+      (File seek fd at)
+      (let ((k (let ((k (File read fd buf n))) (if (int< k 0) 0 k))))
+        (List map (fn (_ i) (if (int< i k) (str-byte-ref buf i) 0)) (List range 0 n))))))
+
+; BYTES written to F from byte AT, a run of zeros from the zero bytes and
+; a run of others as a string
+(def %files-write-at!
+  (fn (_ f at bytes)
+    (let ((fd (f get (lit fd))))
+      (File seek fd at)
+      (let ((go (fn (self bs)
+                  (unless (null? bs)
+                    (let ((zero (int= (first bs) 0)))
+                      (let ((run (fn (self bs acc)
+                                   (if (or (null? bs) (not (eq? (int= (first bs) 0) zero))) (pair acc bs)
+                                     (self (rest bs) (pair (first bs) acc))))))
+                        (let ((got (run bs ())))
+                          (if zero (basic-zeros-to fd (List length (first got)))
+                            (let ((text (bytes->str (List reverse (first got)))))
+                              (File write fd text (str-byte-len text))))
+                          (self (rest got)))))))))
+        (go bytes)))))
+
+; The sectors record R of F covers: (FIRST . COUNT), and the record's offset
+; in the first; ?FC past what a record number in three bytes reaches
+; (DSKRND)
+(def %files-sectors
+  (fn (_ f r)
+    (let ((at (int* (int- r 1) (f get (lit length)))))
+      (when (not (int< at 8388608)) (Err raise (lit basic) "FC"))
+      (let ((s0 (int/ at files-sector)) (s1 (int/ (int- (int+ at (f get (lit length))) 1) files-sector)))
+        (list s0 (int+ (int- s1 s0) 1) (int- at (int* s0 files-sector)))))))
+
+; Record R read from random file F, sector by sector as DSKRND reads it: its
+; bytes, a list.  The end is found when the last sector has none of the
+; file in it, as $READS leaves F_ORCT 0 then.
+(def files-get
+  (fn (_ f r)
+    (let ((ss (%files-sectors f r)))
+      (let ((bytes (%files-read-at f (int* (first ss) files-sector) (int* (List second ss) files-sector))))
+        (f set! (lit log) r)
+        (f set! (lit eof)
+          (not (int< (int* (int- (int+ (first ss) (List second ss)) 1) files-sector) (files-size f))))
+        (List take (f get (lit length)) (List drop (List third ss) bytes))))))
+
+; Record R written to random file F from BYTES, whole sectors as DSKRND
+; writes them, each read first; $WRITS leaves F_ORCT 0, so EOF says the end
+; after it
+(def files-put!
+  (fn (_ f r bytes)
+    (let ((ss (%files-sectors f r)))
+      (let ((at (int* (first ss) files-sector)) (n (int* (List second ss) files-sector)))
+        (let ((old (%files-read-at f at n)) (k (List third ss)))
+          (%files-write-at! f at
+            (List append (List take k old) bytes (List drop (int+ k (List length bytes)) old)))
+          (f set! (lit log) r)
+          (f set! (lit eof) #t))))))
 
 ; F closed, a Control-Z written after an output file's text
 (def files-close!
@@ -140,4 +254,7 @@
       (files-write! f (bytes->str (list %files-ctl-z))))
     (File close (f get (lit fd)))))
 
-(provide basic/files files-open files-mode files-col files-col! files-write! files-byte files-back! files-end? files-close!)
+(provide basic/files
+  files-sector files-open files-mode files-col files-col! files-write! files-byte files-back!
+  files-end? files-size files-loc files-length files-block files-block! files-get files-put!
+  files-close!)

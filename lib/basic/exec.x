@@ -39,12 +39,15 @@
 (import basic/mbf mbf-zero mbf-int mbf-sgn mbf-cmp mbf-floor mbf->int mbf-exponent mbf-mantissa mbf-fac)
 (import basic/lex basic-lex basic-fold basic-crunch basic-detokenize)
 (import basic/tape tape-save tape-load)
-(import basic/files files-open files-mode files-col files-col! files-write! files-byte files-back! files-end? files-close!)
+(import basic/files
+  files-sector files-open files-mode files-col files-col! files-write! files-byte files-back! files-end?
+  files-size files-loc files-length files-block files-block! files-get files-put! files-close!)
 (import basic/cpu cpu-make cpu-call!)
 (import basic/parse basic-parse-line basic-parse-value basic-items)
 (import basic/mem
   mem-peek mem-poke! mem-word mem-word! mem-write! mem-read mem-make mem-at mem-clear! mem-string!
-  mem-free mem-program! mem-var mem-var! mem-array-new! mem-array-erase! mem-element)
+  mem-free mem-program! mem-var mem-var! mem-array-new! mem-array-erase! mem-element mem-falloc!
+  mem-ffree! mem-string-space!)
 
 (def %bx-fail (fn (_ code) (Err raise (lit basic) code)))
 (def %bx-todo (fn (_ word) (Err raise (lit basic-todo) word)))
@@ -508,6 +511,17 @@
               (if (%bx-string-name? m name) (%bx-string-to! m at fit)
                 (mem-write! (%bx-mem m) at (%bx-number-bytes m name fit))))))))))
 
+; Where the string variable TARGET's descriptor is, its entry made when it
+; has none (PTRGET and FRCSTR): ?TM for a number
+(def %bx-descriptor!
+  (fn (_ m target)
+    (let ((name (List second target)))
+      (unless (%bx-string-name? m name) (%bx-fail "TM"))
+      (if (eq? (first target) (lit var)) (%bx-var-at! m name)
+        (let ((args (List map (fn (_ e) (%bx-eval m e)) (List third target))))
+          (let ((a (%bx-array m name (List length args))))
+            (%bx-element-at m name a (%bx-slot m a args))))))))
+
 ; MID$(TARGET, N, M) = E (LHSMID): the string's bytes from position N
 ; replaced by E's, no more than M of them, nor past its end; its length
 ; kept.  A string in the program's text is copied to string space first.
@@ -515,12 +529,8 @@
 ; given, nothing done for 0); ?FC else.
 (def %bx-mid!
   (fn (_ m target n-e m-e e)
-    (let ((name (List second target)) (mem (%bx-mem m)))
-      (unless (%bx-string-name? m name) (%bx-fail "TM"))
-      (let ((d (if (eq? (first target) (lit var)) (%bx-var-at! m name)
-                 (let ((args (List map (fn (_ e) (%bx-eval m e)) (List third target))))
-                   (let ((a (%bx-array m name (List length args))))
-                     (%bx-element-at m name a (%bx-slot m a args)))))))
+    (let ((mem (%bx-mem m)))
+      (let ((d (%bx-descriptor! m target)))
         (let ((len (mem-peek mem d)) (at (mem-word mem (int+ d 1))))
           (when (and (int< 0 len) (int< at (mem-at mem (lit fretop))))
             (mem-word! mem (int+ d 1) (mem-string! mem (mem-read mem at len))))
@@ -774,6 +784,8 @@
             (%bx-text (List sub (int- i 1) n s))))
         ((str=? word "POS") (%bx-int m (m get (lit col))))
         ((str=? word "EOF") (%bx-eof m a))
+        ((str=? word "LOC") (%bx-loc m a))
+        ((str=? word "LOF") (%bx-lof m a))
         ; the strings collected, then FRETOP - STREND as the kit gives it
         ((str=? word "FRE")
           (do (unless (pair? a) (%bx-string a))
@@ -1226,20 +1238,51 @@
 ; File N's (PATH . FILE), or nil when it is not open
 (def %bx-open-file (fn (_ m n) ((m get (lit files)) get-or () n)))
 
-; The file formula E numbers, open for MODE (FILGET): ?BM when it is open
-; for the other, or not open, as ERRFNO maps File not open to Bad file mode
-(def %bx-file
-  (fn (_ m e mode)
-    (let ((entry (%bx-open-file m (%bx-file-number m e))))
-      (when (or (null? entry) (not (eq? (files-mode (rest entry)) mode))) (%bx-fail "BM"))
-      (rest entry))))
-
-(def %bx-close-file!
+; File N, or ?BM when it is not open, as ERRFNO maps File not open to Bad
+; file mode
+(def %bx-open-file!
   (fn (_ m n)
     (let ((entry (%bx-open-file m n)))
+      (if (null? entry) (%bx-fail "BM") (rest entry)))))
+
+; The file formula E numbers, open for MODE (FILGET, FILSCN): ?BM when it
+; is open for another, or not open.  PRINT #, WRITE # and INPUT # of a
+; random file are not here yet.
+(def %bx-file
+  (fn (_ m e mode)
+    (let ((f (%bx-open-file! m (%bx-file-number m e))))
+      (when (and (eq? (files-mode f) (lit random)) (not (eq? mode (lit random))))
+        (%bx-todo "a random file's PRINT #, WRITE # or INPUT #"))
+      (unless (eq? (files-mode f) mode) (%bx-fail "BM"))
+      f)))
+
+; FD_DAT, the bytes of a file's data block before a random file's record
+; (MSDOSU.ASM's FDB)
+(def %bx-block-head 194)
+
+; The bytes of file F's data block, which DSKOPN asks for: a random file's
+; record after the head
+(def %bx-block-size (fn (_ f) (int+ %bx-block-head (files-length f))))
+
+; Where random file F's record is in memory (FD_DAT)
+(def %bx-record-at (fn (_ f) (int+ (files-block f) %bx-block-head)))
+
+; File N closed and its data block given back (CLSFIL's FFREE): the blocks
+; below it move up with the strings
+(def %bx-close-file!
+  (fn (_ m n)
+    (let ((entry (%bx-open-file m n)) (files (m get (lit files))))
       (unless (null? entry)
-        (files-close! (rest entry))
-        ((m get (lit files)) del! n)))))
+        (let ((f (rest entry)))
+          (let ((a (files-block f)) (k (%bx-block-size f)))
+            (files-close! f)
+            (files del! n)
+            (mem-ffree! (%bx-mem m) a k)
+            (List for-each
+              (fn (_ i)
+                (let ((g (rest (files get i))))
+                  (when (int< (files-block g) a) (files-block! g (int+ (files-block g) k)))))
+              (files keys))))))))
 
 (def %bx-close-all!
   (fn (_ m) (List for-each (fn (_ n) (%bx-close-file! m n)) ((m get (lit files)) keys))))
@@ -1272,11 +1315,20 @@
       (when (List find (fn (_ b) (or (int< b 32) (int= b 42) (int= b 63))) s) (%bx-fail "NM"))
       (%bx-x-string s))))
 
+; A random file's record length from the formula E (VARECS's INTID2): ?FC
+; for 0 or less
+(def %bx-record-length
+  (fn (_ m e)
+    (let ((k ((%bx-kit m (lit integer)) (%bx-number (%bx-eval m e)))))
+      (if (int< 0 k) k (%bx-fail "FC")))))
+
 ; OPEN, its mode MODE-E a formula in the first form and a word in the
 ; second, read in each form's order; then the file opened (OPNFIL): ?AO
 ; when its number is open, or for output or append when its name is open
 ; on another number (CHKFOP).  The first form takes a record length only
-; for random, ?SN else (OPEN1).
+; for random, ?SN else (OPEN1); a random file's is DATPSC when none is
+; given.  The file's data block is made first (INIFDB's FALLOC), and given
+; back when the file cannot be opened.
 (def %bx-open
   (fn (_ m mode-e name-e n-e len-e)
     (let ((form-1 (pair? mode-e)))
@@ -1286,15 +1338,73 @@
             (let ((name (if form-1 (%bx-file-name (%bx-eval m name-e)) name))
                   (files (m get (lit files))))
               (when (and form-1 (not (null? len-e)) (not (eq? mode (lit random)))) (%bx-fail "SN"))
-              (when (eq? mode (lit random)) (%bx-todo "OPEN for random"))
-              (when (files has? n) (%bx-fail "AO"))
-              (let ((path (Str8 append (m get (lit file-prefix)) name)))
-                (unless (eq? mode (lit input))
-                  (when (List find (fn (_ k) (str=? (first (files get k)) path)) (files keys)) (%bx-fail "AO")))
-                (let ((f (files-open path mode)))
-                  (when (str? f) (%bx-fail f))
-                  (files set! n (pair path f))
-                  ())))))))))
+              (let ((length (match ((not (eq? mode (lit random))) 0)
+                                   ((null? len-e) files-sector)
+                                   (#t (%bx-record-length m len-e)))))
+                (when (files has? n) (%bx-fail "AO"))
+                (let ((path (Str8 append (m get (lit file-prefix)) name)) (mem (%bx-mem m)))
+                  (when (or (eq? mode (lit output)) (eq? mode (lit append)))
+                    (when (List find (fn (_ k) (str=? (first (files get k)) path)) (files keys)) (%bx-fail "AO")))
+                  (let ((a (mem-falloc! mem (int+ %bx-block-head length))))
+                    (let ((f (files-open path mode length)))
+                      (when (str? f)
+                        (mem-ffree! mem a (int+ %bx-block-head length))
+                        (%bx-fail f))
+                      (files-block! f a)
+                      (files set! n (pair path f))
+                      ())))))))))))
+
+; FIELD [#]N, W AS TARGET, ...: each string variable made to point at the
+; next W bytes of random file N's record (FIELD), ?FO past its length
+(def %bx-field
+  (fn (_ m e items)
+    (let ((f (%bx-file m e (lit random))) (mem (%bx-mem m)))
+      (List fold
+        (fn (_ off item)
+          (let ((w (%bx-byte m (%bx-eval m (first item)))))
+            (let ((d (%bx-descriptor! m (rest item))))
+              (when (int< (files-length f) (int+ off w)) (%bx-fail "FO"))
+              (%bx-poke-byte! m d w)
+              (mem-word! mem (int+ d 1) (int+ (%bx-record-at f) off))
+              (int+ off w))))
+        0 items)
+      ())))
+
+; LSET or RSET TARGET = E (LSET, RSET): E's bytes put in TARGET's place, as
+; many as its length holds, blanks after them for LSET and before them for
+; RSET; its length kept, nothing done for an empty one.  A string in the
+; program's text is given new space first.
+(def %bx-set-in-place!
+  (fn (_ m target e left)
+    (let ((d (%bx-descriptor! m target)) (mem (%bx-mem m)))
+      (let ((bytes (%bx-string (%bx-eval m e))) (n (mem-peek mem d)))
+        (unless (int= n 0)
+          (let ((a (mem-word mem (int+ d 1))))
+            (when (and (int< (mem-at mem (lit txttab)) a) (not (int< (mem-at mem (lit vartab)) a)))
+              (mem-word! mem (int+ d 1) (mem-string-space! mem n))))
+          (let ((k (if (int< n (List length bytes)) n (List length bytes))))
+            (let ((text (List take k bytes)) (blanks (List map (fn (_ i) 32) (List range 0 (int- n k)))))
+              (mem-write! mem (mem-word mem (int+ d 1))
+                (if left (List append text blanks) (List append blanks text))))))))))
+
+; A record number from the formula E, as ADRGET reads one, its 16 bits
+; then taken with their sign (DSKRND): ?RN for 0 or less
+(def %bx-record-number
+  (fn (_ m e)
+    (let ((r ((%bx-kit m (lit word-bits)) (%bx-number (%bx-eval m e)))))
+      (if (and (int< 0 r) (int< r 32768)) r (%bx-fail "RN")))))
+
+; GET or PUT [#]N [, R]: random file N's record R read into its buffer or
+; written from it; the record after the last when R is not given (DPUTG,
+; DSKRND)
+(def %bx-get-put
+  (fn (_ m e r-e put)
+    (let ((f (%bx-file m e (lit random))) (mem (%bx-mem m)))
+      (let ((r (if (null? r-e) (int+ (files-loc f) 1) (%bx-record-number m r-e))))
+        (if put
+          (files-put! f r (mem-read mem (%bx-record-at f) (files-length f)))
+          (mem-write! mem (%bx-record-at f) (files-get f r)))
+        ()))))
 
 ; A file's column after TEXT from COL (SOUTPS): a carriage return makes it
 ; 0 and a byte from a blank up counts one, in a byte
@@ -1429,12 +1539,19 @@
       (%bx-set! m target (%bx-text (first (%bx-file-item f (lit line))))))))
 
 ; EOF(N): -1 at the file's end, else 0; ?BM for a file not open or open for
-; output
+; output (DSKEOF)
 (def %bx-eof
   (fn (_ m v)
-    (let ((entry (%bx-open-file m (%bx-byte m v))))
-      (when (or (null? entry) (not (eq? (files-mode (rest entry)) (lit input)))) (%bx-fail "BM"))
-      (%bx-int m (if (files-end? (rest entry)) -1 0)))))
+    (let ((f (%bx-open-file! m (%bx-byte m v))))
+      (when (eq? (files-mode f) (lit output)) (%bx-fail "BM"))
+      (%bx-int m (if (files-end? f) -1 0)))))
+
+; LOC(N), an integer (DSKLOC), and LOF(N), the file's bytes as a double
+; (DSKLOF): ?BM for a file not open
+(def %bx-loc (fn (_ m v) (%bx-int m (files-loc (%bx-open-file! m (%bx-byte m v))))))
+
+(def %bx-lof
+  (fn (_ m v) ((%bx-kit m (lit fit)) 8 (%bx-int m (files-size (%bx-open-file! m (%bx-byte m v)))))))
 
 ; RANDOMIZE: the seed from the formula E, or asked for until a number alone
 ; is typed, made an integer and given to the kit (RANDOM, STRNDS).  An
@@ -1652,6 +1769,11 @@
       ((eq? tag (lit print)) (%bx-output-to m (List third st) (fn (_) (%bx-print m (List second st)))))
       ((eq? tag (lit open)) (%bx-open m (List second st) (List third st) (List ref 3 st) (List ref 4 st)))
       ((eq? tag (lit close)) (%bx-close m (List second st)))
+      ((eq? tag (lit field)) (%bx-field m (List second st) (List third st)))
+      ((eq? tag (lit lset)) (%bx-set-in-place! m (List second st) (List third st) #t))
+      ((eq? tag (lit rset)) (%bx-set-in-place! m (List second st) (List third st) #f))
+      ((eq? tag (lit get-file)) (%bx-get-put m (List second st) (List third st) #f))
+      ((eq? tag (lit put-file)) (%bx-get-put m (List second st) (List third st) #t))
       ((eq? tag (lit input-file)) (%bx-input-file m (List second st) (List third st)))
       ((eq? tag (lit line-input-file)) (%bx-line-input-file m (List second st) (List third st)))
       ((eq? tag (lit let)) (%bx-let! m (List second st) (List third st)))
