@@ -13,7 +13,8 @@
 ; (INCHSI's INCEOF).  CLOSE writes a Control-Z after what was written
 ; (DSKCLS).  OPEN for append writes from the file's first Control-Z, or its
 ; end where it has none (APPFIN).  A random file is read and written a
-; record at a time (DSKRND); a record past the end reads as zeros.
+; record at a time (DSKRND); a record past the end reads as zeros.  KILL,
+; NAME and FILES find files in the host's directory by DOS's wildcards.
 
 (module basic/files)
 (import x/type/list)
@@ -254,7 +255,126 @@
       (files-write! f (bytes->str (list %files-ctl-z))))
     (File close (f get (lit fd)))))
 
+; --- the directory: KILL, NAME and FILES ----------------------------------
+
+; S's bytes
+(def %files-bytes
+  (fn (_ s)
+    (let ((go (fn (self i acc) (if (int< i 0) acc (self (int- i 1) (pair (str-byte-ref s i) acc))))))
+      (go (int- (str-byte-len s) 1) ()))))
+
+; Byte B in upper case (MAKUPC)
+(def %files-upper (fn (_ b) (if (and (int< 96 b) (int< b 123)) (int- b 32) b)))
+
+; Does BYTES hold a * or a ?
+(def files-wild?
+  (fn (_ bytes) (List any? (fn (_ b) (or (int= b 42) (int= b 63))) bytes)))
+
+; BYTES split at index I: (NAME . EXT), EXT nil when I is
+(def %files-split
+  (fn (_ bytes i)
+    (if (null? i) (pair bytes ()) (pair (List take i bytes) (List drop (int+ i 1) bytes)))))
+
+; The index of the last dot in BYTES, nil with none
+(def %files-last-dot
+  (fn (_ bytes)
+    (let ((i (List find-index (fn (_ b) (int= b 46)) (List reverse bytes))))
+      (if (null? i) () (int- (int- (List length bytes) 1) i)))))
+
+; Does the part NAME match the part PAT as an FCB field does: ? any one
+; byte or the blank past the end, * the rest, another byte itself in
+; either case
+(def %files-field?
+  (fn (self pat name)
+    (match
+      ((null? pat) (null? name))
+      ((int= (first pat) 42) #t)
+      ((int= (first pat) 63) (self (rest pat) (if (null? name) () (rest name))))
+      ((null? name) #f)
+      ((int= (%files-upper (first pat)) (%files-upper (first name))) (self (rest pat) (rest name)))
+      (#t #f))))
+
+; Does the file name NAME match the pattern PAT, name to name and
+; extension to extension, each split at its last dot (a DOS name has
+; one)
+(def %files-match?
+  (fn (_ pat name)
+    (let ((p (%files-split pat (%files-last-dot pat)))
+          (n (%files-split name (%files-last-dot name))))
+      (and (%files-field? (first p) (first n)) (%files-field? (rest p) (rest n))))))
+
+; Does byte list A come before byte list B
+(def %files-before?
+  (fn (self a b)
+    (match
+      ((null? b) #f)
+      ((null? a) #t)
+      ((int= (first a) (first b)) (self (rest a) (rest b)))
+      (#t (int< (first a) (first b))))))
+
+; The index of the last slash in BYTES, nil with none
+(def %files-last-slash
+  (fn (_ bytes)
+    (let ((i (List find-index (fn (_ b) (int= b 47)) (List reverse bytes))))
+      (if (null? i) () (int- (int- (List length bytes) 1) i)))))
+
+; The files the pattern PAT names under PREFIX, in byte order, each
+; (NAME . PATH), NAME its bytes past PREFIX: the regular files of PAT's
+; directory, hidden ones passed over, whose names match the rest of PAT
+; (C_SEAR).  A prefix that ends in part of a name is that part of every
+; name in its directory.
+(def files-matching
+  (fn (_ prefix pat)
+    (let ((t (%files-last-slash pat)))
+      (let ((d (List append (%files-bytes prefix) (if (null? t) () (List take (int+ t 1) pat))))
+            (tail (if (null? t) pat (List drop (int+ t 1) pat))))
+        (let ((s (%files-last-slash d)))
+          (let ((dir (match ((null? s) ".") ((int= s 0) "/") (#t (bytes->str (List take s d)))))
+                (at (if (null? s) "" (bytes->str (List take (int+ s 1) d))))
+                (lead (if (null? s) d (List drop (int+ s 1) d))))
+            (let ((k (List length lead)))
+              (if (not (eq? (File type dir) 'dir)) ()
+                (List sort (fn (_ a b) (%files-before? (first a) (first b)))
+                  (List filter (fn (_ x) (not (null? x)))
+                    (List map
+                      (fn (_ e)
+                        (let ((bs (%files-bytes e)))
+                          (when (and (int< k (List length bs)) (equal? (List take k bs) lead))
+                            (let ((name (List drop k bs)) (path (Str8 append at e)))
+                              (when (and (not (int= (first name) 46)) (%files-match? tail name)
+                                         (eq? (File type path) 'file))
+                                (pair name path))))))
+                      (File list-dir dir))))))))))))
+
+; The files FILES lists for PAT under PREFIX: those it matches when it
+; has wildcards, else the one of its name, byte for byte
+(def files-named
+  (fn (_ prefix pat)
+    (if (files-wild? pat) (files-matching prefix pat)
+      (let ((t (%files-last-slash pat)))
+        (let ((tail (if (null? t) pat (List drop (int+ t 1) pat))))
+          (List filter (fn (_ x) (equal? (first x) tail)) (files-matching prefix pat)))))))
+
+; Is there a regular file at PATH; is there anything at it
+(def files-file? (fn (_ path) (eq? (File type path) 'file)))
+(def files-there? (fn (_ path) (File exists? path)))
+
+; The file at PATH deleted (C_DELE); renamed TO (C_RENA)
+(def files-kill! (fn (_ path) (File unlink path)))
+(def files-rename! (fn (_ path to) (File rename path to)))
+
+; A directory entry's name as FILES shows it: its name, a dot or a blank,
+; its extension, the name filled to 8 bytes and the extension to 3
+(def files-shown
+  (fn (_ name)
+    (let ((p (%files-split name (%files-last-dot name))))
+      (let ((pad (fn (_ bs n) (List append bs (List repeat (int- n (List length bs)) 32)))))
+        (List append (if (int< 8 (List length (first p))) (first p) (pad (first p) 8))
+                     (list (if (null? (rest p)) 32 46))
+                     (if (int< 3 (List length (rest p))) (rest p) (pad (rest p) 3)))))))
+
 (provide basic/files
   files-sector files-open files-mode files-col files-col! files-write! files-byte files-back!
   files-end? files-size files-loc files-length files-block files-block! files-get files-put!
-  files-close!)
+  files-close! files-wild? files-matching files-named files-shown files-file? files-there? files-kill!
+  files-rename!)

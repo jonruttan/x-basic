@@ -41,7 +41,8 @@
 (import basic/tape tape-save tape-load)
 (import basic/files
   files-sector files-open files-mode files-col files-col! files-write! files-byte files-back! files-end?
-  files-size files-loc files-length files-block files-block! files-get files-put! files-close!)
+  files-size files-loc files-length files-block files-block! files-get files-put! files-close!
+  files-wild? files-matching files-named files-shown files-file? files-there? files-kill! files-rename!)
 (import basic/cpu cpu-make cpu-call!)
 (import basic/parse basic-parse-line basic-parse-value basic-items)
 (import basic/mem
@@ -1294,6 +1295,71 @@
     (if (null? ns) (%bx-close-all! m)
       (List for-each (fn (_ e) (%bx-close-file! m (%bx-byte m (%bx-eval m e)))) ns))))
 
+; The bytes of a name KILL, NAME or FILES is given in V: ?NM for none
+; (NAMFIL)
+(def %bx-name-arg
+  (fn (_ v)
+    (let ((s (%bx-string v)))
+      (if (null? s) (%bx-fail "NM") s))))
+
+; The host path of the name BYTES
+(def %bx-path
+  (fn (_ m bytes) (Str8 append (m get (lit file-prefix)) (%bx-x-string bytes))))
+
+; ?AO when PATH is that of an open file (CHKFOP)
+(def %bx-not-open!
+  (fn (_ m path)
+    (let ((files (m get (lit files))))
+      (when (List find (fn (_ k) (str=? (first (files get k)) path)) (files keys)) (%bx-fail "AO")))))
+
+; KILL NAME-E: the file it names deleted, or every one a name with
+; wildcards matches (C_DELE); ?FF for none, ?AO when the name as given is
+; that of an open file
+(def %bx-kill
+  (fn (_ m e)
+    (let ((bytes (%bx-name-arg (%bx-eval m e))))
+      (let ((path (%bx-path m bytes)))
+        (let ((paths (match ((files-wild? bytes) (List map rest (files-matching (m get (lit file-prefix)) bytes)))
+                            ((files-file? path) (list path))
+                            (#t ()))))
+          (when (null? paths) (%bx-fail "FF"))
+          (%bx-not-open! m path)
+          (List for-each (fn (_ p) (files-kill! p)) paths))))))
+
+; NAME OLD-E AS NEW-E: the file OLD-E names renamed; ?FF when there is
+; none, ?AO when it is open, ?FE when NEW-E names a file already (C_RENA)
+(def %bx-name
+  (fn (_ m old-e new-e)
+    (let ((old (%bx-name-arg (%bx-eval m old-e))))
+      (when (files-wild? old) (%bx-todo "NAME with a wildcard"))
+      (let ((path (%bx-path m old)))
+        (unless (files-file? path) (%bx-fail "FF"))
+        (%bx-not-open! m path)
+        (let ((new (%bx-name-arg (%bx-eval m new-e))))
+          (when (files-wild? new) (%bx-todo "NAME with a wildcard"))
+          (let ((to (%bx-path m new)))
+            (when (files-there? to) (%bx-fail "FE"))
+            (files-rename! path to)))))))
+
+; FILES [NAME-E]: the names of the files NAME-E names, *.* when it is nil,
+; each followed by a blank or, when the next would pass the line's end, a
+; new line, and a new line after the last unless at a line's start
+; (CRDONZ); ?FF for none
+(def %bx-files
+  (fn (_ m e)
+    (let ((pat (if (null? e) (list 42 46 42) (%bx-name-arg (%bx-eval m e)))))
+      (let ((found (files-named (m get (lit file-prefix)) pat)))
+        (when (null? found) (%bx-fail "FF"))
+        (List for-each
+          (fn (_ x)
+            (%bx-out m (bytes->str (files-shown (first x))))
+            (let ((width (m get (lit width))))
+              (if (and (not (null? width)) (not (int< (int+ (m get (lit col)) 14) width)))
+                (%bx-newline m)
+                (%bx-out m " "))))
+          found)
+        (when (int< 0 (m get (lit col))) (%bx-newline m))))))
+
 ; OPEN's mode from the first letter of the string V, any case: O, I, A or
 ; R; ?BM for another or none
 (def %bx-open-mode
@@ -1769,6 +1835,9 @@
       ((eq? tag (lit print)) (%bx-output-to m (List third st) (fn (_) (%bx-print m (List second st)))))
       ((eq? tag (lit open)) (%bx-open m (List second st) (List third st) (List ref 3 st) (List ref 4 st)))
       ((eq? tag (lit close)) (%bx-close m (List second st)))
+      ((eq? tag (lit kill)) (%bx-kill m (List second st)))
+      ((eq? tag (lit name)) (%bx-name m (List second st) (List third st)))
+      ((eq? tag (lit files)) (%bx-files m (List second st)))
       ((eq? tag (lit field)) (%bx-field m (List second st) (List third st)))
       ((eq? tag (lit lset)) (%bx-set-in-place! m (List second st) (List third st) #t))
       ((eq? tag (lit rset)) (%bx-set-in-place! m (List second st) (List third st) #f))
