@@ -77,23 +77,27 @@
       (File close fd))))
 
 ; The file NAME's bytes, each carriage return shown as <CR>, a line feed as
-; <LF> and a new line, and a Control-Z as <^Z>; "<none>" when it is not there
+; <LF> and a new line, a Control-Z as <^Z>, and a run of N zero bytes as
+; <0 xN>; "<none>" when it is not there
 (def %gw-file-shown
   (fn (_ name)
     (if (not (File exists? (%gw-file-path name))) "<none>"
       (let ((fd (File open (%gw-file-path name) 'rdonly)) (buf (str-make %basic-tape-size)))
         (let ((n (File read fd buf %basic-tape-size)))
           (File close fd)
-          (Str8 join ""
-            (List map
-              (fn (_ i)
-                (let ((b (str-byte-ref buf i)))
-                  (match
-                    ((int= b 13) "<CR>")
-                    ((int= b 10) "<LF>\n")
-                    ((int= b 26) "<^Z>")
-                    (#t (bytes->str (list b))))))
-              (List range 0 n))))))))
+          (let ((zeros (fn (_ k) (if (int= k 0) () (list (Str8 append "<0 x" (Str8 trim (mbf->str (mbf-int k))) ">"))))))
+            (let ((go (fn (self i k acc)
+                        (if (not (int< i n)) (Str8 join "" (List reverse (List append (zeros k) acc)))
+                          (let ((b (str-byte-ref buf i)))
+                            (if (int= b 0) (self (int+ i 1) (int+ k 1) acc)
+                              (self (int+ i 1) 0
+                                (pair (match
+                                        ((int= b 13) "<CR>")
+                                        ((int= b 10) "<LF>\n")
+                                        ((int= b 26) "<^Z>")
+                                        (#t (bytes->str (list b))))
+                                      (List append (zeros k) acc)))))))))
+              (go 0 0 ()))))))))
 
 ; The files NAMES removed, those that are there
 (def %gw-files-remove!

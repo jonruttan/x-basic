@@ -174,6 +174,45 @@
     (mem-collect! mem)
     (int- (mem get (lit fretop)) (mem get (lit strend)))))
 
+; --- file data blocks: FALLOC, FFREE and XFRSTR --------------------------
+
+; The string space from FRETOP up to TOP moved D bytes, up when D is more
+; than 0 (XFRSTR): each descriptor pointing into it moved with it, and one
+; pointing into the D bytes from TOP given back made empty and moved too
+; (UPDSTD); FRETOP and MEMSIZ moved
+(def %mem-transfer!
+  (fn (_ mem top d)
+    (let ((fretop (mem get (lit fretop))))
+      (mem-move! mem fretop (int+ fretop d) (int- top fretop))
+      (List for-each
+        (fn (_ dsc)
+          (let ((a (mem-word mem (int+ dsc 1))))
+            (match
+              ((int< a fretop) ())
+              ((int< a top) (mem-word! mem (int+ dsc 1) (int+ a d)))
+              ((int< a (int+ top d))
+                (do (mem-poke! mem dsc 0) (mem-word! mem (int+ dsc 1) (int+ a d))))
+              (#t ()))))
+        (%mem-descriptors mem))
+      (mem set! (lit fretop) (int+ fretop d))
+      (mem set! (lit memsiz) (int+ (mem get (lit memsiz)) d)))))
+
+; A file data block of N bytes made above the strings, the string space
+; moved down for it (FALLOC): its address.  Its bytes are left as they
+; were.  ?OM when the free space is too small after a collection.
+(def mem-falloc!
+  (fn (_ mem n)
+    (unless (int< n (int- (mem get (lit fretop)) (mem get (lit strend))))
+      (mem-collect! mem)
+      (unless (int< n (int- (mem get (lit fretop)) (mem get (lit strend)))) (%mem-fail "OM")))
+    (%mem-transfer! mem (mem get (lit memsiz)) (int- 0 n))
+    (mem get (lit memsiz))))
+
+; The N bytes of the file data block at A given back (FFREE): the strings
+; and the blocks below it moved up N bytes, and a string in it made empty
+(def mem-ffree!
+  (fn (_ mem a n) (%mem-transfer! mem a n)))
+
 ; --- the program ----------------------------------------------------------
 
 ; LINES, each (NUMBER . BYTES) crunched, laid out from TXTTAB and linked,
@@ -321,4 +360,4 @@
 (provide basic/mem
   mem-peek mem-poke! mem-word mem-word! mem-write! mem-read mem-move! mem-make mem-at
   mem-clear! mem-collect! mem-string-space! mem-string! mem-reason mem-free mem-program!
-  mem-var mem-var-new! mem-var! mem-array mem-array-new! mem-array-erase! mem-element)
+  mem-falloc! mem-ffree! mem-var mem-var-new! mem-var! mem-array mem-array-new! mem-array-erase! mem-element)

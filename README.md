@@ -158,8 +158,14 @@ way (`lib/basic/gwbasic.x`), run by the same machine with
   no line width; each line ends in a carriage return and a line feed, and
   `CLOSE` writes a Control-Z after the text, where a read ends. A name is
   the host's path from the current directory, as it is typed. `CLEAR`,
-  `RUN`, `NEW`, a line entered and `END` close the files; random files
-  are not here yet.
+  `RUN`, `NEW`, a line entered and `END` close the files.
+- **Random files.** `OPEN` for random with a record length (128 when none
+  is given), `FIELD`, `LSET`, `RSET`, `GET`, `PUT`, `LOC` and `LOF`, as
+  DSKCOM.ASM and GIODSK.ASM run them. Each open file's data block is taken
+  from the string space and given back at `CLOSE`, as `FRE` shows; `FIELD`
+  points variables into it. The file is read and written in 128-byte
+  sectors, so `PUT` writes whole ones. `PRINT #`, `WRITE #` and `INPUT #`
+  of a random file are not here yet.
 - **Errors.** `ON ERROR GOTO`, `RESUME` (the erring statement, `NEXT` or
   a line), `ERROR` and the numbers `ERR` and `ERL` give, as GWMAIN.ASM
   traps them: the line typed is trapped too (`ERL` 65535), an error in

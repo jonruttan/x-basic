@@ -34,15 +34,18 @@
         (%set-first! %term-zeros buf)))
     (first %term-zeros)))
 
-; N zero bytes written
-(def basic-term-zeros
-  (fn (_ n)
+; N zero bytes written to descriptor FD
+(def basic-zeros-to
+  (fn (_ fd n)
     (let ((b (%term-zero-buffer)))
       (let ((go (fn (self left)
                   (when (int< 0 left)
                     (let ((k (if (int< %term-zero-size left) %term-zero-size left)))
-                      (File write 1 b k)
+                      (File write fd b k)
                       (self (int- left k)))))))
         (go n)))))
 
-(provide basic/term basic-term-out basic-term-zeros)
+; N zero bytes written
+(def basic-term-zeros (fn (_ n) (basic-zeros-to 1 n)))
+
+(provide basic/term basic-term-out basic-term-zeros basic-zeros-to)

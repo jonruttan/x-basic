@@ -198,7 +198,7 @@
         (pair "STRING$" (list 2)) (pair "INSTR" (list 2 3))
         (pair "MKI$" (list 1)) (pair "MKS$" (list 1)) (pair "MKD$" (list 1))
         (pair "CVI" (list 1)) (pair "CVS" (list 1)) (pair "CVD" (list 1))
-        (pair "EOF" (list 1))))
+        (pair "EOF" (list 1)) (pair "LOC" (list 1)) (pair "LOF" (list 1))))
 
 (def %bp-primary
   (fn (_ d ts)
@@ -609,6 +609,32 @@
                       (pair (list (list (lit close) (List reverse (pair (first got) acc)))) (rest got)))))))
         (go ts ())))))
 
+; FIELD [#]N, W AS TARGET [, W AS TARGET]...: (field N ITEMS), each item
+; (W . TARGET)
+(def %bp-field
+  (fn (_ d ts)
+    (let ((n (%bp-file-number d ts)))
+      (let ((go (fn (self ts acc)
+                  (if (not (%bp-c? ts ",")) (pair (list (list (lit field) (first n) (List reverse acc))) ts)
+                    (let ((w (basic-parse-expr d (rest ts))))
+                      (let ((target (%bp-target d (%bp-letters d (rest w) "AS"))))
+                        (self (rest target) (pair (pair (first w) (first target)) acc))))))))
+        (go (rest n) ())))))
+
+; LSET or RSET TARGET = E: (TAG TARGET E)
+(def %bp-set-in-place
+  (fn (_ d ts tag)
+    (let ((target (%bp-target d ts)))
+      (let ((value (basic-parse-expr d (%bp-expect-kw (rest target) "="))))
+        (pair (list (list tag (first target) (first value))) (rest value))))))
+
+; GET or PUT [#]N [, R]: (TAG N R), R nil when not given
+(def %bp-get-put
+  (fn (_ d ts tag)
+    (let ((n (%bp-file-number d ts)))
+      (let ((r (if (%bp-c? (rest n) ",") (basic-parse-expr d (rest (rest n))) (pair () (rest n)))))
+        (pair (list (list tag (first n) (first r))) (rest r))))))
+
 ; LIST, LIST N, LIST N-, LIST -M, LIST N-M
 (def %bp-list
   (fn (_ d ts)
@@ -806,6 +832,13 @@
                       (pair (list (List append (first (first got)) (list (first file)))) (rest got)))))
                 ((and (str=? word "OPEN") (d get-or #f (lit files))) (%bp-open d ts))
                 ((and (str=? word "CLOSE") (d get-or #f (lit files))) (%bp-close d ts))
+                ((and (str=? word "FIELD") (d get-or #f (lit files))) (%bp-field d ts))
+                ((and (str=? word "LSET") (d get-or #f (lit files))) (%bp-set-in-place d ts (lit lset)))
+                ((and (str=? word "RSET") (d get-or #f (lit files))) (%bp-set-in-place d ts (lit rset)))
+                ; the graphics GET and PUT start with a point
+                ((and (or (str=? word "GET") (str=? word "PUT")) (d get-or #f (lit files)))
+                  (if (%bp-c? ts "(") (pair (list (list (lit todo) word)) ())
+                    (%bp-get-put d ts (if (str=? word "GET") (lit get-file) (lit put-file)))))
                 ((and (str=? word "MID$") (d get-or #f (lit mid-statement))) (%bp-mid d ts))
                 ((str=? word "RUN")
                   (if (%bp-end? ts) (pair (list (list (lit run) ())) ts) (%bp-jump d ts (lit run))))
