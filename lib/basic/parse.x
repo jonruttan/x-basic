@@ -565,6 +565,27 @@
   (fn (_ d ts word)
     (if (%bp-letters? ts word) (%bp-drop-chars d ts (Str8 length word)) (%bp-fail))))
 
+; LOAD E [,R], or RUN E [,R] when RUN is set: (load-file E RUN KEEP), ,R
+; running the program with the files left open (LRUN)
+(def %bp-load
+  (fn (_ d ts run)
+    (let ((e (basic-parse-expr d ts)))
+      (if (not (%bp-c? (rest e) ",")) (pair (list (list (lit load-file) (first e) run #f)) (rest e))
+        (let ((after (%bp-letters d (rest (rest e)) "R")))
+          (if (%bp-end? after) (pair (list (list (lit load-file) (first e) #t #t)) after) (%bp-fail)))))))
+
+; SAVE E [,A or ,P]: (save-file E OPT), OPT a, p or nil
+(def %bp-save
+  (fn (_ d ts)
+    (let ((e (basic-parse-expr d ts)))
+      (if (not (%bp-c? (rest e) ",")) (pair (list (list (lit save-file) (first e) ())) (rest e))
+        (let ((ts (rest (rest e))))
+          (let ((word (match ((%bp-letters? ts "A") "A") ((%bp-letters? ts "P") "P") (#t (%bp-fail)))))
+            (let ((after (%bp-letters d ts word)))
+              (if (%bp-end? after)
+                (pair (list (list (lit save-file) (first e) (if (str=? word "A") (lit a) (lit p)))) after)
+                (%bp-fail)))))))))
+
 ; Whether the letters at TS start with WORD's
 (def %bp-letters?
   (fn (_ ts word)
@@ -794,6 +815,12 @@
                 ; a word the dialect reserves but whose statement is not
                 ; this one's yet
                 ((List includes? word (d get-or () (lit todo-words))) (pair (list (list (lit todo) word)) ()))
+                ; a program saved to, loaded from or merged from a file
+                ((and (str=? word "SAVE") (d get-or #f (lit files))) (%bp-save d ts))
+                ((and (str=? word "LOAD") (d get-or #f (lit files))) (%bp-load d ts #f))
+                ((and (str=? word "MERGE") (d get-or #f (lit files)))
+                  (let ((got (basic-parse-expr d ts)))
+                    (pair (list (list (lit merge-file) (first got))) (rest got))))
                 ((not (null? bare)) (pair (list (list (rest bare))) ts))
                 ; PRINT, or PRINT #N, to a file: (print ITEMS N), N nil
                 ; for the screen
@@ -853,8 +880,12 @@
                   (if (%bp-c? ts "(") (pair (list (list (lit todo) word)) ())
                     (%bp-get-put d ts (if (str=? word "GET") (lit get-file) (lit put-file)))))
                 ((and (str=? word "MID$") (d get-or #f (lit mid-statement))) (%bp-mid d ts))
+                ; RUN, RUN N, or RUN E [,R] to run a program file
                 ((str=? word "RUN")
-                  (if (%bp-end? ts) (pair (list (list (lit run) ())) ts) (%bp-jump d ts (lit run))))
+                  (match
+                    ((%bp-end? ts) (pair (list (list (lit run) ())) ts))
+                    ((and (d get-or #f (lit files)) (null? (first (%bp-digits ts)))) (%bp-load d ts #t))
+                    (#t (%bp-jump d ts (lit run)))))
                 ((str=? word "LIST") (%bp-list d ts))
                 ((and (str=? word "EDIT") (d get-or #f (lit erredt))) (%bp-edit d ts))
                 ((str=? word "DEF") (%bp-def d ts))

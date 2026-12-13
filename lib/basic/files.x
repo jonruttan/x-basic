@@ -194,24 +194,41 @@
       (let ((k (let ((k (File read fd buf n))) (if (int< k 0) 0 k))))
         (List map (fn (_ i) (if (int< i k) (str-byte-ref buf i) 0)) (List range 0 n))))))
 
-; BYTES written to F from byte AT, a run of zeros from the zero bytes and
-; a run of others as a string
+; BYTES written to the descriptor FD, a run of zeros from the zero bytes
+; and a run of others as a string
+(def %files-bytes-to
+  (fn (_ fd bytes)
+    (let ((go (fn (self bs)
+                (unless (null? bs)
+                  (let ((zero (int= (first bs) 0)))
+                    (let ((run (fn (self bs acc)
+                                 (if (or (null? bs) (not (eq? (int= (first bs) 0) zero))) (pair acc bs)
+                                   (self (rest bs) (pair (first bs) acc))))))
+                      (let ((got (run bs ())))
+                        (if zero (basic-zeros-to fd (List length (first got)))
+                          (let ((text (bytes->str (List reverse (first got)))))
+                            (File write fd text (str-byte-len text))))
+                        (self (rest got)))))))))
+      (go bytes))))
+
+; BYTES written to F from byte AT
 (def %files-write-at!
   (fn (_ f at bytes)
-    (let ((fd (f get (lit fd))))
-      (File seek fd at)
-      (let ((go (fn (self bs)
-                  (unless (null? bs)
-                    (let ((zero (int= (first bs) 0)))
-                      (let ((run (fn (self bs acc)
-                                   (if (or (null? bs) (not (eq? (int= (first bs) 0) zero))) (pair acc bs)
-                                     (self (rest bs) (pair (first bs) acc))))))
-                        (let ((got (run bs ())))
-                          (if zero (basic-zeros-to fd (List length (first got)))
-                            (let ((text (bytes->str (List reverse (first got)))))
-                              (File write fd text (str-byte-len text))))
-                          (self (rest got)))))))))
-        (go bytes)))))
+    (File seek (f get (lit fd)) at)
+    (%files-bytes-to (f get (lit fd)) bytes)))
+
+; BYTES, zeros among them, written to F where it is
+(def files-write-bytes!
+  (fn (_ f bytes)
+    (%files-bytes-to (f get (lit fd)) bytes)
+    (f set! (lit written) (int+ (f get (lit written)) (List length bytes)))))
+
+; The next byte of F with a Control-Z no end, as a binary file is read
+; (DSNEOF), -1 at its end
+(def files-binary-byte
+  (fn (_ f)
+    (let ((b (f get (lit back))))
+      (if (null? b) (%files-raw f) (do (f set! (lit back) ()) b)))))
 
 ; The sectors record R of F covers: (FIRST . COUNT), and the record's offset
 ; in the first; ?FC past what a record number in three bytes reaches
@@ -377,4 +394,4 @@
   files-sector files-open files-mode files-col files-col! files-write! files-byte files-back!
   files-end? files-size files-loc files-length files-block files-block! files-get files-put!
   files-close! files-wild? files-matching files-named files-shown files-file? files-there? files-kill!
-  files-rename!)
+  files-rename! files-write-bytes! files-binary-byte)

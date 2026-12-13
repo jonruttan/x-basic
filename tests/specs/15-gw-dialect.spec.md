@@ -132,7 +132,7 @@ Ok
 ### STOP, and a statement this bundle does not run yet
 
 ```x
-(%gw-typed "10 STOP\nRUN\nSAVE \"X\"")
+(%gw-typed "10 STOP\nRUN\nWAIT 1,2")
 ```
 ---
 ```output
@@ -140,8 +140,8 @@ Ok
 RUN
 Break in 10
 Ok
-SAVE "X"
-SAVE is not in x-basic yet
+WAIT 1,2
+WAIT is not in x-basic yet
 Ok
 ```
 

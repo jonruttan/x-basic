@@ -99,6 +99,14 @@
                                       (List append (zeros k) acc)))))))))
               (go 0 0 ()))))))))
 
+; The first 256 bytes of the file NAME as numbers, a blank between each
+(def %gw-file-bytes
+  (fn (_ name)
+    (let ((fd (File open (%gw-file-path name) 'rdonly)) (buf (str-make 256)))
+      (let ((n (File read fd buf 256)))
+        (File close fd)
+        (Str8 join " " (List map (fn (_ i) (Str8 trim (mbf->str (mbf-int (str-byte-ref buf i))))) (List range 0 n)))))))
+
 ; The files NAMES removed, those that are there
 (def %gw-files-remove!
   (fn (_ names)

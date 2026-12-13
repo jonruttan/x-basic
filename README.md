@@ -171,6 +171,12 @@ way (`lib/basic/gwbasic.x`), run by the same machine with
   against an FCB, name to name and extension to extension, in either case;
   `KILL` deletes every match and `FILES` lists them, each name filled to
   8 bytes and its extension to 3. `NAME` with a wildcard is not here yet.
+- **Programs on disk.** `SAVE`, `LOAD`, `RUN` with a name, and `MERGE`,
+  as DSKCOM.ASM runs them, `.BAS` put after a name with no dot. `SAVE`
+  writes the program's bytes, or with `,A` its listing; `LOAD` reads
+  either, a listing's lines entered as typed. `,R` runs the program with
+  the files left open. `MERGE` takes a listing only. `SAVE` with `,P` is
+  not here yet.
 - **Errors.** `ON ERROR GOTO`, `RESUME` (the erring statement, `NEXT` or
   a line), `ERROR` and the numbers `ERR` and `ERL` give, as GWMAIN.ASM
   traps them: the line typed is trapped too (`ERL` 65535), an error in
@@ -185,8 +191,8 @@ way (`lib/basic/gwbasic.x`), run by the same machine with
   edited or stopped by an error. Where there is no line editor (a file or
   a pipe) the line is printed.
 
-Those it does not run, and the words the KIM runs that mean another thing
-here (`SAVE`, `LOAD`, `GET`, `WAIT`), print `SAVE is not in x-basic yet`.
+Those it does not run, and `WAIT`, which the KIM runs and which means
+another thing here, print `WAIT is not in x-basic yet`.
 
 A
 program run from a file (`x -l basic -f FILE`) or piped in waits on a

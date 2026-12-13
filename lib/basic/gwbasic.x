@@ -200,6 +200,35 @@
 ; The constant at BS, its token first, as NUMLIN spells it: (TEXT . REST).
 ; A line number is unsigned; a single without a point, D or E has ! after
 ; it, a double without D or E #.
+; How many bytes follow the constant prefix T: a word for OCTCON, HEXCON,
+; PTRCON, LINCON and INTCON, a byte for IN2CON, four for SNGCON, eight
+; for DBLCON, none for ONECON's digits
+(def %gw-constant-length
+  (fn (_ t)
+    (match
+      ((int< t %gw-in2con) 2)
+      ((int= t %gw-in2con) 1)
+      ((int< t %gw-intcon) 0)
+      ((int= t %gw-intcon) 2)
+      ((int= t %gw-sngcon) 4)
+      ((int= t %gw-dblcon) 8)
+      (#t 0))))
+
+; A line's crunched text in BYTES and the bytes past the zero that ends
+; it, each constant passed over whole, as CHEAD finds the end: (TEXT .
+; AFTER)
+(def %gw-line-cut
+  (fn (_ bytes)
+    (let ((go (fn (self bs acc)
+                (match
+                  ((null? bs) (pair (List reverse acc) ()))
+                  ((int= (first bs) 0) (pair (List reverse acc) (rest bs)))
+                  ((and (not (int< (first bs) %gw-octcon)) (not (int< %gw-dblcon (first bs))))
+                    (let ((k (int+ 1 (%gw-constant-length (first bs)))))
+                      (self (List drop k bs) (List append (List reverse (List take k bs)) acc))))
+                  (#t (self (rest bs) (pair (first bs) acc)))))))
+      (go bytes ()))))
+
 (def %gw-unconstant
   (fn (_ bs)
     (let ((t (first bs)) (bs (rest bs)))
@@ -382,7 +411,7 @@
     (list 53 "FF" "File not found") (list 54 "BM" "Bad file mode") (list 55 "AO" "File already open")
     (list 57 () "Device I/O Error") (list 58 "FE" "File already exists") (list 61 () "Disk full")
     (list 62 "EF" "Input past end") (list 63 "RN" "Bad record number") (list 64 "NM" "Bad file name")
-    (list 66 () "Direct statement in file") (list 67 "FL" "Too many files")
+    (list 66 "FD" "Direct statement in file") (list 67 "FL" "Too many files")
     (list 68 () "Device Unavailable") (list 69 () "Communication buffer overflow")
     (list 70 () "Disk write protected") (list 71 () "Disk not Ready") (list 72 () "Disk media error")
     (list 73 () "Advanced Feature") (list 74 () "Rename across disks")))
@@ -439,6 +468,7 @@
       (lit line-words) %gw-line-words
       ; LIST spells a line from its crunched bytes
       (lit list-text) %gw-buflin
+      (lit line-cut) %gw-line-cut
       ; a syntax error's line put back to be corrected after Ok (ERREDT),
       ; and EDIT
       (lit erredt) #t
@@ -458,7 +488,7 @@
       (lit line-max) 65529
       (lit for-integer) #t
       ; words this machine runs for the KIM, which mean another thing here
-      (lit todo-words) (list "SAVE" "LOAD" "WAIT")
+      (lit todo-words) (list "WAIT")
       (lit ready) "Ok"
       (lit zone) 14
       (lit width) 80
