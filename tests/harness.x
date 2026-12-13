@@ -61,6 +61,45 @@
                 (fn (_ i) (let ((b (str-byte-ref buf i))) (if (int= b 4) "<EOT>" (bytes->str (list b)))))
                 (List range syn n)))))))))
 
+; Where a program's files are, its names after this: in the temporary
+; directory named for this process, as the tape is
+(def %gw-file-prefix
+  (Str8 append (let ((t (Sys getenv "TMPDIR"))) (if (str? t) t "/tmp")) "/x-basic-"
+    (Str8 trim (mbf->str (mbf-int (Sys getpid)))) "-"))
+
+(def %gw-file-path (fn (_ name) (Str8 append %gw-file-prefix name)))
+
+; The file NAME holding TEXT
+(def %gw-file-write!
+  (fn (_ name text)
+    (let ((fd (File open (%gw-file-path name) (list 'wronly 'creat 'trunc))))
+      (File write fd text (str-byte-len text))
+      (File close fd))))
+
+; The file NAME's bytes, each carriage return shown as <CR>, a line feed as
+; <LF> and a new line, and a Control-Z as <^Z>; "<none>" when it is not there
+(def %gw-file-shown
+  (fn (_ name)
+    (if (not (File exists? (%gw-file-path name))) "<none>"
+      (let ((fd (File open (%gw-file-path name) 'rdonly)) (buf (str-make %basic-tape-size)))
+        (let ((n (File read fd buf %basic-tape-size)))
+          (File close fd)
+          (Str8 join ""
+            (List map
+              (fn (_ i)
+                (let ((b (str-byte-ref buf i)))
+                  (match
+                    ((int= b 13) "<CR>")
+                    ((int= b 10) "<LF>\n")
+                    ((int= b 26) "<^Z>")
+                    (#t (bytes->str (list b))))))
+              (List range 0 n))))))))
+
+; The files NAMES removed, those that are there
+(def %gw-files-remove!
+  (fn (_ names)
+    (List for-each (fn (_ name) (when (File exists? (%gw-file-path name)) (File unlink (%gw-file-path name)))) names)))
+
 ; TEXT's lines typed into a new DIALECT machine, shown as a terminal shows
 ; them: each typed line, then what it printed.  REPLIES are the lines typed
 ; in answer to INPUT, shown as they are read.  FOLD is the machine's
@@ -87,6 +126,7 @@
         (let ((m (basic-machine dialect basic-term-out basic-term-zeros in key)))
           (m set! (lit fold-case) fold)
           (m set! (lit tape) %basic-tape)
+          (m set! (lit file-prefix) %gw-file-prefix)
           (unless (null? edit) (m set! (lit edit) (first edit)))
           (when boot (basic-boot m))
           (List for-each

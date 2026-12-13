@@ -39,6 +39,7 @@
 (import basic/mbf mbf-zero mbf-int mbf-sgn mbf-cmp mbf-floor mbf->int mbf-exponent mbf-mantissa mbf-fac)
 (import basic/lex basic-lex basic-fold basic-crunch basic-detokenize)
 (import basic/tape tape-save tape-load)
+(import basic/files files-open files-mode files-col files-col! files-write! files-byte files-back! files-end? files-close!)
 (import basic/cpu cpu-make cpu-call!)
 (import basic/parse basic-parse-line basic-parse-value basic-items)
 (import basic/mem
@@ -70,9 +71,17 @@
       (m set! (lit in) in)
       (m set! (lit key) key)
       (m set! (lit col) 0)
+      ; the column TEXT leaves the output at from COL, and what a new line
+      ; writes; a file's are its own while it is printed to
+      (m set! (lit advance) (fn (_ col text) (int+ col (Str8 length text))))
+      (m set! (lit eol) "\n")
       ; NULL's count, the zero bytes after each new line; NEW and CLEAR
       ; leave it
       (m set! (lit nulls) 0)
+      ; the files open, by number, each (PATH . FILE); a file's name is
+      ; the path from FILE-PREFIX
+      (m set! (lit files) (Dict make))
+      (m set! (lit file-prefix) "")
       ; whether a typed line is upper-cased outside its strings, REM and DATA
       (m set! (lit fold-case) (dialect get-or #t (lit fold-case)))
       ; the line's width and the column past which a comma starts a new
@@ -123,9 +132,11 @@
 
 (def %bx-mem (fn (_ m) (m get (lit mem))))
 
-; Variables, arrays and the stack emptied, and DATA read from the start
+; Variables, arrays and the stack emptied, every file closed (CLEARC's
+; CLSALL), and DATA read from the start
 (def %bx-clear!
   (fn (_ m)
+    (%bx-close-all! m)
     (mem-clear! (%bx-mem m))
     ; where each simple variable's value is in memory, by name and type;
     ; the value itself is only in memory, so a POKE into it is read back
@@ -208,17 +219,18 @@
 
 ; --- output ---------------------------------------------------------------
 
-; TEXT written, a new line begun wherever the line is full
+; TEXT written, a new line begun wherever the line is full; a width of nil
+; is a line with no end
 (def %bx-out
   (fn (_ m text)
     (let ((width (m get (lit width))) (n (Str8 length text)))
-      (let ((room (int- width (m get (lit col)))))
-        (if (not (int< room n))
-          (do ((m get (lit out)) text)
-              (m set! (lit col) (int+ (m get (lit col)) n)))
-          (do ((m get (lit out)) (Str8 sub 0 room text))
-              (%bx-newline m)
-              (%bx-out m (Str8 sub room (int- n room) text))))))))
+      (if (or (null? width) (not (int< (int- width (m get (lit col))) n)))
+        (do ((m get (lit out)) text)
+            (m set! (lit col) ((m get (lit advance)) (m get (lit col)) text)))
+        (let ((room (int- width (m get (lit col)))))
+          ((m get (lit out)) (Str8 sub 0 room text))
+          (%bx-newline m)
+          (%bx-out m (Str8 sub room (int- n room) text)))))))
 
 ; The zero bytes CRDO prints after a new line, NULL's count of them
 (def %bx-nulls
@@ -228,7 +240,7 @@
 
 (def %bx-newline
   (fn (_ m)
-    ((m get (lit out)) "\n")
+    ((m get (lit out)) (m get (lit eol)))
     (%bx-nulls m)))
 
 ; The new line the dialect begins before an error and its ready prompt:
@@ -761,6 +773,7 @@
             (when (int= i 0) (%bx-fail "FC"))
             (%bx-text (List sub (int- i 1) n s))))
         ((str=? word "POS") (%bx-int m (m get (lit col))))
+        ((str=? word "EOF") (%bx-eof m a))
         ; the strings collected, then FRETOP - STREND as the kit gives it
         ((str=? word "FRE")
           (do (unless (pair? a) (%bx-string a))
@@ -940,8 +953,8 @@
             ((eq? tag (lit semi)) ())
             ((eq? tag (lit comma))
               (let ((zone (%bx-dialect m (lit zone)))
-                    (col (m get (lit col))))
-                (if (not (int< col (m get (lit last-comma)))) (%bx-newline m)
+                    (col (m get (lit col))) (last (m get (lit last-comma))))
+                (if (and (not (null? last)) (not (int< col last))) (%bx-newline m)
                   (%bx-spaces m (int- zone (int% col zone))))))
             ((eq? tag (lit tab))
               (%bx-spaces m (int- (%bx-byte m (%bx-eval m (List second item))) (m get (lit col)))))
@@ -1202,6 +1215,227 @@
       (go es "")
       (%bx-newline m))))
 
+; --- files ----------------------------------------------------------------
+
+; The file number formula E gives (POFNUM's GETNZB): ?BN for 0
+(def %bx-file-number
+  (fn (_ m e)
+    (let ((n (%bx-byte m (%bx-eval m e))))
+      (if (int= n 0) (%bx-fail "BN") n))))
+
+; File N's (PATH . FILE), or nil when it is not open
+(def %bx-open-file (fn (_ m n) ((m get (lit files)) get-or () n)))
+
+; The file formula E numbers, open for MODE (FILGET): ?BM when it is open
+; for the other, or not open, as ERRFNO maps File not open to Bad file mode
+(def %bx-file
+  (fn (_ m e mode)
+    (let ((entry (%bx-open-file m (%bx-file-number m e))))
+      (when (or (null? entry) (not (eq? (files-mode (rest entry)) mode))) (%bx-fail "BM"))
+      (rest entry))))
+
+(def %bx-close-file!
+  (fn (_ m n)
+    (let ((entry (%bx-open-file m n)))
+      (unless (null? entry)
+        (files-close! (rest entry))
+        ((m get (lit files)) del! n)))))
+
+(def %bx-close-all!
+  (fn (_ m) (List for-each (fn (_ n) (%bx-close-file! m n)) ((m get (lit files)) keys))))
+
+; CLOSE: the files NS number, every file when NS is nil; one not open is
+; passed over (CLSFIL)
+(def %bx-close
+  (fn (_ m ns)
+    (if (null? ns) (%bx-close-all! m)
+      (List for-each (fn (_ e) (%bx-close-file! m (%bx-byte m (%bx-eval m e)))) ns))))
+
+; OPEN's mode from the first letter of the string V, any case: O, I, A or
+; R; ?BM for another or none
+(def %bx-open-mode
+  (fn (_ v)
+    (let ((s (%bx-string v)))
+      (let ((c (if (null? s) 0 (int& (first s) 223))))
+        (match
+          ((int= c 79) (lit output))
+          ((int= c 73) (lit input))
+          ((int= c 65) (lit append))
+          ((int= c 82) (lit random))
+          (#t (%bx-fail "BM")))))))
+
+; A file's name from the string V: ?NM for a control byte, * or ? in it
+; (NAMSCN)
+(def %bx-file-name
+  (fn (_ v)
+    (let ((s (%bx-string v)))
+      (when (List find (fn (_ b) (or (int< b 32) (int= b 42) (int= b 63))) s) (%bx-fail "NM"))
+      (%bx-x-string s))))
+
+; OPEN, its mode MODE-E a formula in the first form and a word in the
+; second, read in each form's order; then the file opened (OPNFIL): ?AO
+; when its number is open, or for output or append when its name is open
+; on another number (CHKFOP).  The first form takes a record length only
+; for random, ?SN else (OPEN1).
+(def %bx-open
+  (fn (_ m mode-e name-e n-e len-e)
+    (let ((form-1 (pair? mode-e)))
+      (let ((mode (if form-1 (%bx-open-mode (%bx-eval m mode-e)) mode-e)))
+        (let ((name (if form-1 () (%bx-file-name (%bx-eval m name-e)))))
+          (let ((n (%bx-file-number m n-e)))
+            (let ((name (if form-1 (%bx-file-name (%bx-eval m name-e)) name))
+                  (files (m get (lit files))))
+              (when (and form-1 (not (null? len-e)) (not (eq? mode (lit random)))) (%bx-fail "SN"))
+              (when (eq? mode (lit random)) (%bx-todo "OPEN for random"))
+              (when (files has? n) (%bx-fail "AO"))
+              (let ((path (Str8 append (m get (lit file-prefix)) name)))
+                (unless (eq? mode (lit input))
+                  (when (List find (fn (_ k) (str=? (first (files get k)) path)) (files keys)) (%bx-fail "AO")))
+                (let ((f (files-open path mode)))
+                  (when (str? f) (%bx-fail f))
+                  (files set! n (pair path f))
+                  ())))))))))
+
+; A file's column after TEXT from COL (SOUTPS): a carriage return makes it
+; 0 and a byte from a blank up counts one, in a byte
+(def %bx-file-advance
+  (fn (_ col text)
+    (List fold
+      (fn (_ c b) (match ((int= b 13) 0) ((int< b 32) c) (#t (int& (int+ c 1) 255))))
+      col (%bx-bytes text))))
+
+; THUNK's output written to file F: its column the file's, its line with no
+; end (DSKGWD's 255), each new line a carriage return and a line feed
+; (CRDO) with no NULL bytes after it.  The screen's are put back after,
+; and after an error.
+(def %bx-to-file
+  (fn (_ m f thunk)
+    (let ((keys (list (lit out) (lit col) (lit width) (lit last-comma) (lit nulls) (lit eol) (lit advance))))
+      (let ((saved (List map (fn (_ k) (m get k)) keys)))
+        (let ((back (fn (_)
+                      (files-col! f (m get (lit col)))
+                      (List for-each (fn (_ kv) (m set! (first kv) (rest kv))) (List zip keys saved)))))
+          (List for-each (fn (_ kv) (m set! (first kv) (rest kv)))
+            (List zip keys (list (fn (_ text) (files-write! f text)) (files-col f) () () 0 "\r\n"
+                                 %bx-file-advance)))
+          (let ((got (guard (e (do (back) (error e))) (thunk))))
+            (back)
+            got))))))
+
+; THUNK's output to the file formula E numbers, or to the screen when E is
+; nil
+(def %bx-output-to
+  (fn (_ m e thunk)
+    (if (null? e) (thunk) (%bx-to-file m (%bx-file m e (lit output)) thunk))))
+
+; One item read from file F as INPDOR reads it, for KIND, number, string or
+; line, the steps the source's labels.  T1 and T2 are the bytes that end
+; it: a comma and a blank for a number, a comma for a string, none for a
+; line, a quote for a string in quotes.  Blanks before it are passed over
+; but for a line's; a carriage return ends it, the line feed after one
+; taken with it; a line feed is kept but in a string, and ends nothing.
+; Past a blank or a quote, blanks and then a comma or a carriage return
+; and line feed are taken.  A zero byte is never kept, and the item ends
+; at 255 bytes.  ?EF at the end before it starts.  Answers (BYTES . T1).
+(def %bx-file-item
+  (fn (_ f kind)
+    (let ((t (match ((eq? kind (lit number)) (pair 44 32)) ((eq? kind (lit string)) (pair 44 44)) (#t (pair 0 0)))))
+      (let ((r (Vector from-list (list () 0 (first t) (rest t)))))
+        (let ((reg (fn (_ k) (Vector ref k r)))
+              (inchr (fn (_) (let ((c (files-byte f))) (if (int< c 0) (%bx-fail "EF") c))))
+              (next (fn (_) (files-byte f))))
+          ; STRCHR: C kept, but a zero; whether the item is full
+          (let ((full? (fn (_ c)
+                         (if (int= c 0) #f
+                           (do (Vector set! 0 (pair c (reg 0)) r)
+                               (Vector set! 1 (int+ (reg 1) 1) r)
+                               (int= (reg 1) 255))))))
+            (let ((go (fn (self step c)
+                        (match
+                          ((eq? step (lit notnwt))
+                            (if (and (int= c 32) (not (int= (reg 2) 0))) (self (lit notnwt) (inchr))
+                              (if (and (int= c 34) (int= (reg 3) 44))
+                                (do (Vector set! 2 34 r) (Vector set! 3 34 r)
+                                    (let ((c (next))) (self (if (int< c 0) (lit quitsi) (lit lopcrs)) c)))
+                                (self (lit lopcrs) c))))
+                          ((eq? step (lit lopcrs))
+                            (match
+                              ((int= (reg 2) 34) (self (lit notqtl) c))
+                              ((int= c 13) (self (lit icaslf) ()))
+                              ((int= c 10) (self (lit lpislf) c))
+                              (#t (self (lit notqtl) c))))
+                          ((eq? step (lit lpislf))
+                            (if (and (not (int= (reg 3) 44)) (full? c)) (self (lit quit2b) ())
+                              (let ((c (next)))
+                                (match
+                                  ((int< c 0) (self (lit quitsi) c))
+                                  ((int= c 10) (self (lit lpislf) c))
+                                  ((not (int= c 13)) (self (lit notqtl) c))
+                                  ((or (int= (reg 3) 32) (int= (reg 3) 44)) (self (lit lpcrgt) ()))
+                                  (#t (self (lit notqtl) 13))))))
+                          ((eq? step (lit notqtl))
+                            (match
+                              ((int= c 0) (self (lit lpcrgt) ()))
+                              ((or (int= c (reg 2)) (int= c (reg 3))) (self (lit quitsi) c))
+                              ((full? c) (self (lit quit2b) ()))
+                              (#t (self (lit lpcrgt) ()))))
+                          ((eq? step (lit lpcrgt))
+                            (let ((c (next))) (self (if (int< c 0) (lit quitsi) (lit lopcrs)) c)))
+                          ((eq? step (lit quitsi))
+                            (self (if (or (int= c 34) (int= c 32)) (lit morspc) (lit quit2b)) ()))
+                          ((eq? step (lit morspc))
+                            (let ((c (next)))
+                              (match
+                                ((int= c 32) (self (lit morspc) ()))
+                                ((int= c 13) (self (lit icaslf) ()))
+                                ((not (or (int< c 0) (int= c 44))) (do (files-back! f c) (self (lit quit2b) ())))
+                                (#t (self (lit quit2b) ())))))
+                          ((eq? step (lit icaslf))
+                            (let ((c (next)))
+                              (unless (or (int< c 0) (int= c 10)) (files-back! f c))
+                              (self (lit quit2b) ())))
+                          (#t (pair (List reverse (reg 0)) (reg 2)))))))
+              (go (lit notnwt) (inchr)))))))))
+
+; BYTES with the blanks at their end taken off (STRLT2, for a string not
+; in quotes)
+(def %bx-trim-end
+  (fn (_ bytes)
+    (List reverse
+      (let ((go (fn (self bs) (if (and (not (null? bs)) (int= (first bs) 32)) (self (rest bs)) bs))))
+        (go (List reverse bytes))))))
+
+; INPUT #N: each target given the next item of the file, a string's not in
+; quotes with its end's blanks taken off, a number's read by FIN, 0 for
+; none
+(def %bx-input-file
+  (fn (_ m e targets)
+    (let ((f (%bx-file m e (lit input))))
+      (List for-each
+        (fn (_ target)
+          (if (%bx-string-name? m (List second target))
+            (let ((got (%bx-file-item f (lit string))))
+              (%bx-set! m target (%bx-text (if (int= (rest got) 44) (%bx-trim-end (first got)) (first got)))))
+            (let ((got (%bx-value m (%bx-x-string (first (%bx-file-item f (lit number)))))))
+              (%bx-set! m target (if (null? got) (%bx-kit m (lit zero)) (first got))))))
+        targets))))
+
+; LINE INPUT #N: the file's next line put in the string TARGET (DLINE); ?TM
+; for a number's
+(def %bx-line-input-file
+  (fn (_ m e target)
+    (let ((f (%bx-file m e (lit input))))
+      (unless (%bx-string-name? m (List second target)) (%bx-fail "TM"))
+      (%bx-set! m target (%bx-text (first (%bx-file-item f (lit line))))))))
+
+; EOF(N): -1 at the file's end, else 0; ?BM for a file not open or open for
+; output
+(def %bx-eof
+  (fn (_ m v)
+    (let ((entry (%bx-open-file m (%bx-byte m v))))
+      (when (or (null? entry) (not (eq? (files-mode (rest entry)) (lit input)))) (%bx-fail "BM"))
+      (%bx-int m (if (files-end? (rest entry)) -1 0)))))
+
 ; RANDOMIZE: the seed from the formula E, or asked for until a number alone
 ; is typed, made an integer and given to the kit (RANDOM, STRNDS).  An
 ; empty reply is 0; none at all ends the program.
@@ -1415,7 +1649,11 @@
 (def %bx-effect
   (fn (_ m st tag)
     (match
-      ((eq? tag (lit print)) (%bx-print m (List second st)))
+      ((eq? tag (lit print)) (%bx-output-to m (List third st) (fn (_) (%bx-print m (List second st)))))
+      ((eq? tag (lit open)) (%bx-open m (List second st) (List third st) (List ref 3 st) (List ref 4 st)))
+      ((eq? tag (lit close)) (%bx-close m (List second st)))
+      ((eq? tag (lit input-file)) (%bx-input-file m (List second st) (List third st)))
+      ((eq? tag (lit line-input-file)) (%bx-line-input-file m (List second st) (List third st)))
       ((eq? tag (lit let)) (%bx-let! m (List second st) (List third st)))
       ((eq? tag (lit rem)) ())
       ((eq? tag (lit data)) ())
@@ -1711,7 +1949,8 @@
         ((eq? tag (lit wend)) (%bx-wend m index after))
         ((eq? tag (lit for)) (%bx-for m st index after))
         ((eq? tag (lit next)) (%bx-next m (List second st)))
-        ((eq? tag (lit end)) (do (m set! (lit in-error) #f) (lit end)))
+        ; END closes every file (ENDST's CLSALL); STOP leaves them
+        ((eq? tag (lit end)) (do (m set! (lit in-error) #f) (%bx-close-all! m) (lit end)))
         ((eq? tag (lit on-error)) (%bx-on-error m (List second st)))
         ((eq? tag (lit error))
           (let ((n (%bx-byte m (%bx-eval m (List second st)))))
@@ -1722,7 +1961,7 @@
         ((eq? tag (lit input))
           (if (int< index 0) (%bx-fail "ID") (%bx-input m (List second st) (List third st))))
         ((eq? tag (lit line-input)) (%bx-line-input m (List second st) (List third st)))
-        ((eq? tag (lit write)) (do (%bx-write m (List second st)) ()))
+        ((eq? tag (lit write)) (do (%bx-output-to m (List third st) (fn (_) (%bx-write m (List second st)))) ()))
         ((eq? tag (lit mid))
           (do (%bx-mid! m (List second st) (List third st) (List ref 3 st) (List ref 4 st)) ()))
         ((eq? tag (lit get))

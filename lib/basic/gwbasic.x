@@ -378,11 +378,11 @@
     (list 22 "MO" "Missing operand") (list 23 "BO" "Line buffer overflow")
     (list 24 "DT" "Device Timeout") (list 25 "DF" "Device Fault") (list 26 "FN" "FOR Without NEXT")
     (list 27 "OP" "Out of Paper") (list 29 "WH" "WHILE without WEND") (list 30 "WE" "WEND without WHILE")
-    (list 50 () "FIELD overflow") (list 51 () "Internal error") (list 52 () "Bad file number")
-    (list 53 () "File not found") (list 54 () "Bad file mode") (list 55 () "File already open")
+    (list 50 () "FIELD overflow") (list 51 () "Internal error") (list 52 "BN" "Bad file number")
+    (list 53 "FF" "File not found") (list 54 "BM" "Bad file mode") (list 55 "AO" "File already open")
     (list 57 () "Device I/O Error") (list 58 () "File already exists") (list 61 () "Disk full")
-    (list 62 () "Input past end") (list 63 () "Bad record number") (list 64 () "Bad file name")
-    (list 66 () "Direct statement in file") (list 67 () "Too many files")
+    (list 62 "EF" "Input past end") (list 63 () "Bad record number") (list 64 "NM" "Bad file name")
+    (list 66 () "Direct statement in file") (list 67 "FL" "Too many files")
     (list 68 () "Device Unavailable") (list 69 () "Communication buffer overflow")
     (list 70 () "Disk write protected") (list 71 () "Disk not Ready") (list 72 () "Disk media error")
     (list 73 () "Advanced Feature") (list 74 () "Rename across disks")))
@@ -444,6 +444,9 @@
       (lit erredt) #t
       ; MID$ on the left of an equals sign (LHSMID)
       (lit mid-statement) #t
+      ; sequential files: OPEN, CLOSE, PRINT #, WRITE #, INPUT #, LINE
+      ; INPUT # and EOF
+      (lit files) #t
       ; FIN reads a constant from the text as typed
       (lit number-text) (lit raw)
       (lit numbers) %gw-numbers
