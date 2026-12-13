@@ -166,6 +166,11 @@ way (`lib/basic/gwbasic.x`), run by the same machine with
   points variables into it. The file is read and written in 128-byte
   sectors, so `PUT` writes whole ones. `PRINT #`, `WRITE #` and `INPUT #`
   of a random file are not here yet.
+- **The directory.** `KILL`, `NAME ... AS`, `FILES` and `RESET`, as
+  GIODSK.ASM runs them. A name with `*` or `?` matches as DOS matches one
+  against an FCB, name to name and extension to extension, in either case;
+  `KILL` deletes every match and `FILES` lists them, each name filled to
+  8 bytes and its extension to 3. `NAME` with a wildcard is not here yet.
 - **Errors.** `ON ERROR GOTO`, `RESUME` (the erring statement, `NEXT` or
   a line), `ERROR` and the numbers `ERR` and `ERL` give, as GWMAIN.ASM
   traps them: the line typed is trapped too (`ERL` 65535), an error in

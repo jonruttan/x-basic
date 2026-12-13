@@ -380,7 +380,7 @@
     (list 27 "OP" "Out of Paper") (list 29 "WH" "WHILE without WEND") (list 30 "WE" "WEND without WHILE")
     (list 50 "FO" "FIELD overflow") (list 51 () "Internal error") (list 52 "BN" "Bad file number")
     (list 53 "FF" "File not found") (list 54 "BM" "Bad file mode") (list 55 "AO" "File already open")
-    (list 57 () "Device I/O Error") (list 58 () "File already exists") (list 61 () "Disk full")
+    (list 57 () "Device I/O Error") (list 58 "FE" "File already exists") (list 61 () "Disk full")
     (list 62 "EF" "Input past end") (list 63 "RN" "Bad record number") (list 64 "NM" "Bad file name")
     (list 66 () "Direct statement in file") (list 67 "FL" "Too many files")
     (list 68 () "Device Unavailable") (list 69 () "Communication buffer overflow")
