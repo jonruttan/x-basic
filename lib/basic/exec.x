@@ -2290,6 +2290,8 @@
         ((eq? tag (lit randomize)) (%bx-randomize m (List second st)))
         ((eq? tag (lit run)) (%bx-run-statement m st))
         ((eq? tag (lit new)) (%bx-new m))
+        ; SYSTEM: every file closed (CLSALL), then the session ends
+        ((eq? tag (lit system)) (do (%bx-close-all! m) (lit system)))
         ((eq? tag (lit save)) (%bx-save m))
         ((eq? tag (lit load)) (%bx-load m))
         ((eq? tag (lit save-file)) (%bx-save-file m (List second st) (List third st)))
@@ -2383,6 +2385,7 @@
                             ; a program replaced: its end, with nothing to continue
                             ((eq? r (lit ended)) (lit end))
                             ((eq? r (lit edit)) r)
+                            ((eq? r (lit system)) r)
                             ((or (eq? r (lit end)) (eq? r (lit stop)))
                               (do (m set! (lit cont) (pair index (rest sts))) r))
                             (#t (self r)))))))))))
@@ -2431,6 +2434,8 @@
 ; The statements of TEXT run as the line typed.  EDIT goes on to MAIN with
 ; no ready prompt, its line put back to be corrected; a syntax error in a
 ; line of the program has its line put back after the ready prompt.
+; SYSTEM ends the session with no ready prompt: the machine's exit is
+; called, and a machine with none goes on with the next line.
 (def %bx-direct
   (fn (_ m text)
     (%bx-crunch-told m (basic-crunch (m get (lit dialect)) text))
@@ -2445,11 +2450,14 @@
         ((eq? r (lit end)) ())
         ((eq? r (lit loaded)) ())
         ((eq? r (lit edit)) ())
+        ((eq? r (lit system)) ())
         (#t (do (set! n (m get (lit line))) (%bx-report m r))))
       ; LOAD goes on to MAIN, the next line read with no ready prompt
       (match
         ((eq? r (lit loaded)) ())
         ((eq? r (lit edit)) (%bx-edit m (m get (lit edit-line))))
+        ((eq? r (lit system))
+          (let ((quit (m get-or () (lit exit)))) (unless (null? quit) (quit))))
         (#t (do (%bx-ready m)
                 (when (%bx-erredt? m r n) (%bx-edit m n))))))))
 

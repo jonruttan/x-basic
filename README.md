@@ -178,6 +178,8 @@ way (`lib/basic/gwbasic.x`), run by the same machine with
   either, a listing's lines entered as typed. `,R` runs the program with
   the files left open. `MERGE` takes a listing only. `SAVE` with `,P` is
   not here yet.
+- **Leaving.** `SYSTEM`, typed or in a program, closes every file and
+  ends the session, as GIODSK.ASM does, with no `Ok`.
 - **Errors.** `ON ERROR GOTO`, `RESUME` (the erring statement, `NEXT` or
   a line), `ERROR` and the numbers `ERR` and `ERL` give, as GWMAIN.ASM
   traps them: the line typed is trapped too (`ERL` 65535), an error in
