@@ -208,9 +208,21 @@
   (fn (_ dialect n text)
     (list n text (basic-parse-line dialect (basic-lex dialect text)) (basic-crunch dialect text))))
 
-; Line N's text stored, or the line removed when TEXT is blank
+; ?FC for a protected program (PROCHK): it is not listed, saved but
+; protected, or changed.  LOAD of a protected file makes one; NEW and
+; LOAD of another file end it (SCRTCH).
+(def %bx-prochk
+  (fn (_ m) (when (m get-or #f (lit protected)) (%bx-fail "FC"))))
+
+; ?FC for the line typed while the program is protected (PRODIR)
+(def %bx-prodir
+  (fn (_ m) (when (null? (m get (lit line))) (%bx-prochk m))))
+
+; Line N's text stored, or the line removed when TEXT is blank; ?FC when
+; the program is protected
 (def %bx-store!
   (fn (_ m n text)
+    (%bx-prochk m)
     ; the error trap cleared first, so ?OM is not trapped
     (m set! (lit on-error) ())
     (let ((kept (List filter (fn (_ l) (not (int= (first l) n))) (m get (lit lines))))
@@ -792,8 +804,9 @@
         ((str=? word "FRE")
           (do (unless (pair? a) (%bx-string a))
               ((%bx-kit m (lit fre)) (mem-free (%bx-mem m)))))
-        ((str=? word "PEEK") (%bx-int m (mem-peek (%bx-mem m) (%bx-address m a))))
-        ((str=? word "USR") (%bx-usr m a))
+        ((str=? word "PEEK")
+          (let ((at (%bx-address m a))) (%bx-prodir m) (%bx-int m (mem-peek (%bx-mem m) at))))
+        ((str=? word "USR") (do (%bx-prodir m) (%bx-usr m a)))
         ((str=? word "HEX$") (%bx-radix ((%bx-kit m (lit word-bits)) (%bx-number a)) 4))
         ((str=? word "OCT$") (%bx-radix ((%bx-kit m (lit word-bits)) (%bx-number a)) 3))
         ((str=? word "SPACE$") (%bx-repeat (%bx-byte m a) 32))
@@ -1657,9 +1670,11 @@
           (let ((bytes (first (List ref 3 line))))
             (Str8 append (if (and (not (null? bytes)) (int= (first bytes) 9)) "" " ") (spell bytes))))))))
 
-; Each line from FROM to TO, as %bx-listed spells it
+; Each line from FROM to TO, as %bx-listed spells it; ?FC for a protected
+; program, before any
 (def %bx-list
   (fn (_ m from to)
+    (%bx-prochk m)
     (List for-each
       (fn (_ line)
         (when (and (or (null? from) (not (int< (first line) from)))
@@ -1778,10 +1793,12 @@
     (let ((n (%bx-byte m (%bx-eval m e))))
       (if (int< 238 n) (%bx-fail "FC") (m set! (lit nulls) n)))))
 
-; POKE A,B: the address taken and checked before the byte (GETNUM)
+; POKE A,B: the address taken and checked before the byte (GETNUM); ?FC
+; typed while the program is protected, once the address is read
 (def %bx-poke
   (fn (_ m a b)
     (let ((at (%bx-address m (%bx-eval m a))))
+      (%bx-prodir m)
       (mem-poke! (%bx-mem m) at (%bx-byte m (%bx-eval m b))))))
 
 ; WAIT A,M1[,M2]: until the byte at A, with M2's bits flipped, has one of
@@ -1906,7 +1923,8 @@
 
 (def %bx-new
   (fn (_ m)
-    (do (%bx-program! m ())
+    (do (m set! (lit protected) #f)
+        (%bx-program! m ())
         (lit end))))
 
 ; A tape the monitor could not read or write: the KIM's display shows FFFF
@@ -1973,14 +1991,17 @@
       (Str8 append (m get (lit file-prefix)) (%bx-file-name v)
         (if (List includes? 46 bytes) "" ".BAS")))))
 
-; SAVE E [,A]: the program written to the file E names, ?AO when that is
-; open: with A as LIST spells it, else binary, 255 and then its bytes from
-; TXTTAB to VARTAB (BINSAV).  CLOSE writes a Control-Z after either
-; (DSKCLS).  The run goes on.
+; SAVE E [,A|,P]: the program written to the file E names, ?AO when that
+; is open: with A as LIST spells it; with P protected, 254 and then its
+; bytes from TXTTAB to VARTAB encoded (PROSAV); else binary, 255 and then
+; the bytes as they are (BINSAV).  CLOSE writes a Control-Z after any
+; (DSKCLS).  A protected program is ?FC but with P, once the file is
+; opened, as PRGFL2 opens it before BINSAV's PROCHK.  The run goes on.
 (def %bx-save-file
   (fn (_ m e opt)
-    (let ((path (%bx-program-path m (%bx-eval m e))))
-      (when (eq? opt (lit p)) (%bx-todo "SAVE with ,P"))
+    (let ((path (%bx-program-path m (%bx-eval m e)))
+          (protect ((m get (lit dialect)) get-or () (lit protect))))
+      (when (and (eq? opt (lit p)) (null? protect)) (%bx-todo "SAVE with ,P"))
       (%bx-not-open! m path)
       (let ((f (files-open path (lit output) 0)))
         (when (str? f) (%bx-fail f))
@@ -1988,7 +2009,10 @@
           (if (eq? opt (lit a))
             (%bx-to-file m f (fn (_) (%bx-list m () ()) (%bx-fresh m)))
             (let ((mem (%bx-mem m)) (start (%bx-dialect m (lit txttab))))
-              (files-write-bytes! f (pair 255 (mem-read mem start (int- (mem-at mem (lit vartab)) start)))))))
+              (let ((bytes (mem-read mem start (int- (mem-at mem (lit vartab)) start))))
+                (if (eq? opt (lit p))
+                  (files-write-bytes! f (pair 254 ((first protect) bytes)))
+                  (do (%bx-prochk m) (files-write-bytes! f (pair 255 bytes))))))))
         (files-close! f)
         ()))))
 
@@ -2024,28 +2048,31 @@
               (%bx-store! m (first line) (rest line)))))
         (self m f)))))
 
-; The rest of F the program's bytes from TXTTAB (FSTLOD), relinked; ?OM
-; when they reach FRETOP less 86, the program left empty (OUTLOD)
+; The rest of F the program's bytes from TXTTAB (FSTLOD), passed through
+; DECODE, then relinked; ?OM when they reach FRETOP less 86, the program
+; left empty (OUTLOD)
 (def %bx-binary-load!
-  (fn (_ m f)
+  (fn (_ m f decode)
     (let ((mem (%bx-mem m)) (start (%bx-dialect m (lit txttab))))
       (let ((room (int- (int- (mem-at mem (lit fretop)) 86) start)))
         (let ((go (fn (self k acc)
                     (if (int= k room) (%bx-fail "OM")
                       (let ((c (files-binary-byte f)))
                         (if (int< c 0) (List reverse acc) (self (int+ k 1) (pair c acc))))))))
-          (%bx-program! m (%bx-program-lines m (go 0 ()))))))))
+          (%bx-program! m (%bx-program-lines m (decode (go 0 ())))))))))
 
 ; The program read from F: none when it is empty, binary after a first
-; byte of 255, else its lines entered.  A protected one (254) is not here
-; yet.
+; byte of 255, protected after one of 254, its bytes decoded (PROLOD) and
+; the program protected, else its lines entered
 (def %bx-read-program!
   (fn (_ m f)
-    (let ((b (files-byte f)))
+    (let ((b (files-byte f)) (protect ((m get (lit dialect)) get-or () (lit protect))))
       (match
         ((int< b 0) ())
-        ((int= b 255) (%bx-binary-load! m f))
-        ((int= b 254) (%bx-todo "LOAD of a protected program"))
+        ((int= b 255) (%bx-binary-load! m f (fn (_ bytes) bytes)))
+        ((and (int= b 254) (null? protect)) (%bx-todo "LOAD of a protected program"))
+        ((int= b 254)
+          (do (m set! (lit protected) #t) (%bx-binary-load! m f (rest protect))))
         (#t (do (files-back! f b) (%bx-enter-file! m f)))))))
 
 ; LOAD E [,R] and RUN E [,R] (LRUN): the file E names opened, the program
@@ -2059,7 +2086,7 @@
       (let ((done (fn (_) (files-close! f) (m set! (lit keep-files) #f))))
         (m set! (lit keep-files) keep)
         (guard (x (do (done) (error x)))
-          (do (%bx-program! m ()) (%bx-read-program! m f)))
+          (do (m set! (lit protected) #f) (%bx-program! m ()) (%bx-read-program! m f)))
         (done)
         (if (and run (int< 0 (Vector length (m get (lit prog))))) (%bx-at-line m 0) (lit ended))))))
 
@@ -2410,17 +2437,32 @@
 ; the machine's edit, which shows it and answers the line as corrected, or
 ; nil when it is left.  The answer is typed as any line is.  A machine with
 ; no edit prints the line, as the screen shows it.
-(def %bx-edit
+(def %bx-edit-line
   (fn (_ m n)
-    (let ((text (%bx-listed m (%bx-line-ref m (%bx-find m n))))
+    (let ((line (%bx-line-ref m (%bx-find m n)))
           (edit (m get-or () (lit edit))))
       (m set! (lit dot) n)
       (%bx-fresh m)
-      (if (null? edit)
-        (do (%bx-out m text) (%bx-newline m))
-        (let ((typed (edit text)))
-          (m set! (lit col) 0)
-          (unless (null? typed) (basic-type m typed)))))))
+      (when (m get-or #f (lit protected))
+        (let ((bytes (first (List ref 3 line))))
+          (%bx-out m (Str8 append (%bx-linprt m n) (if (and (not (null? bytes)) (int= (first bytes) 9)) "" " ")))
+          (%bx-fail "FC")))
+      (let ((text (%bx-listed m line)))
+        (if (null? edit)
+          (do (%bx-out m text) (%bx-newline m))
+          (let ((typed (edit text)))
+            (m set! (lit col) 0)
+            (unless (null? typed) (basic-type m typed))))))))
+
+; A protected program's line is not put back: its number and the blank
+; after it are printed (ERED4), then ?FC (BUFLIN's PROCHK) and the ready
+; prompt
+(def %bx-edit
+  (fn (_ m n)
+    (let ((r (%bx-guarded (fn (_) (do (%bx-edit-line m n) ())))))
+      (unless (null? r)
+        (%bx-report m r)
+        (%bx-ready m)))))
 
 ; Whether error R puts its line back to be corrected (ERREDT): a syntax
 ; error in line N, not the line typed and not line 0, for a dialect that

@@ -26,7 +26,7 @@
   m86->bytes m86-from-bytes m86->str m86-using m86-read)
 (import basic/mbf86-math
   m86-sqr m86-log m86-exp m86-sin m86-cos m86-tan m86-atn m86-power
-  m86-rnd m86-rnd-seed m86-randomize)
+  m86-rnd m86-rnd-seed m86-randomize m86-logp-bytes m86-expcn-bytes)
 
 ; Each reserved word and the bytes CRUNCH stores it as: one byte, or $FD,
 ; $FE or $FF and one more
@@ -440,6 +440,40 @@
         (List fold (fn (_ k b) (int+ (int* k 10) (int- b 48))) 0
           (List map (fn (_ i) (str-byte-ref code i)) (List range 0 (Str8 length code))))))))
 
+; --- protected programs ---------------------------------------------------
+
+; A protected SAVE's cipher (PENCOD) and its inverse (PDECOD), over the
+; program's bytes.  Two counters run down together, the first from 11
+; through $EXPCN's bytes and the second from 13 through $LOGP's, each
+; starting again at its top past 1.  PENCOD takes off the second, XORs
+; with the two bytes and adds the first; PDECOD undoes those steps in
+; turn.
+(def %gw-n1 11)
+(def %gw-n2 13)
+
+(def %gw-xor (fn (_ a b) (int- (int| a b) (int& a b))))
+
+(def %gw-cipher
+  (fn (_ step bytes)
+    (let ((expcn (m86-expcn-bytes)) (logp (m86-logp-bytes)))
+      (let ((go (fn (self bs c1 c2 acc)
+                  (if (null? bs) (List reverse acc)
+                    (self (rest bs) (if (int= c1 1) %gw-n1 (int- c1 1)) (if (int= c2 1) %gw-n2 (int- c2 1))
+                      (pair (step (first bs) c1 c2 (List ref c1 expcn) (List ref c2 logp)) acc))))))
+        (go bytes %gw-n1 %gw-n2 ())))))
+
+(def %gw-pencod
+  (fn (_ bytes)
+    (%gw-cipher
+      (fn (_ b c1 c2 e l) (int& (int+ (%gw-xor (%gw-xor (int& (int- b c2) 255) e) l) c1) 255))
+      bytes)))
+
+(def %gw-pdecod
+  (fn (_ bytes)
+    (%gw-cipher
+      (fn (_ b c1 c2 e l) (int& (int+ (%gw-xor (%gw-xor (int& (int- b c1) 255) l) e) c2) 255))
+      bytes)))
+
 (def gwbasic-dialect
   (Dict from-plist
     (list
@@ -477,6 +511,9 @@
       ; sequential files: OPEN, CLOSE, PRINT #, WRITE #, INPUT #, LINE
       ; INPUT # and EOF
       (lit files) #t
+      ; SAVE ,P and LOAD of what it writes: the program's bytes encoded
+      ; and decoded
+      (lit protect) (pair %gw-pencod %gw-pdecod)
       ; FIN reads a constant from the text as typed
       (lit number-text) (lit raw)
       (lit numbers) %gw-numbers
