@@ -117,7 +117,8 @@
 ; in answer to INPUT, shown as they are read.  FOLD is the machine's
 ; fold-case; BOOT, whether the machine is started first, REPLIES then
 ; answering its questions.  KEYS are the keys GET reads, each shown as it
-; is read.  EDIT, when given, is the machine's edit.
+; is read.  EDIT, when given, is the machine's edit.  The lines after one
+; that ends the session (SYSTEM) are not typed.
 (def %basic-typed-boot
   (fn (_ dialect boot fold text replies keys . edit)
     (let ((left (Dict make)))
@@ -140,9 +141,12 @@
           (m set! (lit tape) %basic-tape)
           (m set! (lit file-prefix) %gw-file-prefix)
           (unless (null? edit) (m set! (lit edit) (first edit)))
+          (m set! (lit exit) (fn (_) (left set! (lit ended) #t)))
           (when boot (basic-boot m))
           (List for-each
-            (fn (_ line) (basic-term-out line) (basic-term-out "\n") (basic-type m line))
+            (fn (_ line)
+              (unless (left get-or #f (lit ended))
+                (basic-term-out line) (basic-term-out "\n") (basic-type m line)))
             (Str8 split "\n" text)))))))
 
 (def %basic-typed-on (fn (_ fold text replies) (%basic-typed-boot m6502-dialect #f fold text replies "")))

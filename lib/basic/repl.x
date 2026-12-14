@@ -70,6 +70,7 @@
             (s (%basic-settings)))
         (m set! (lit fold-case) (s get (lit fold-case)))
         (when (Line available?) (m set! (lit edit) %basic-edit))
+        (m set! (lit exit) (fn (_) (Sys exit 0)))
         (unless (null? (s get (lit tape))) (m set! (lit tape) (s get (lit tape))))
         (basic-boot-begin! m)
         (%basic-session set! (lit m) m)))
