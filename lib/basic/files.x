@@ -13,8 +13,9 @@
 ; (INCHSI's INCEOF).  CLOSE writes a Control-Z after what was written
 ; (DSKCLS).  OPEN for append writes from the file's first Control-Z, or its
 ; end where it has none (APPFIN).  A random file is read and written a
-; record at a time (DSKRND); a record past the end reads as zeros.  KILL,
-; NAME and FILES find files in the host's directory by DOS's wildcards.
+; record at a time (DSKRND); a record past the end reads as zeros, and
+; PRINT # and INPUT # go through the record from its start.  KILL, NAME
+; and FILES find files in the host's directory by DOS's wildcards.
 
 (module basic/files)
 (import x/type/list)
@@ -54,7 +55,24 @@
       (f set! (lit log) 0)
       (f set! (lit length) 0)
       (f set! (lit block) 0)
+      ; where PRINT # and INPUT # are in a random file's record (FD_OPS),
+      ; and the record's bytes read and written by the machine's (PEEK .
+      ; POKE)
+      (f set! (lit ops) 0)
+      (f set! (lit record) ())
       f)))
+
+; Random file F's record read with PEEK, a byte at an offset, and
+; written with POKE, an offset and a byte
+(def files-record! (fn (_ f peek poke) (f set! (lit record) (pair peek poke))))
+
+; The offset of the next byte of F's record, ?FO past its end (FOVCHK)
+(def %files-ops-next
+  (fn (_ f)
+    (let ((i (f get (lit ops))))
+      (when (int= i (f get (lit length))) (Err raise (lit basic) "FO"))
+      (f set! (lit ops) (int+ i 1))
+      i)))
 
 ; The next byte from the host, -1 at the physical end
 (def %files-raw
@@ -125,18 +143,27 @@
 (def files-col (fn (_ f) (f get (lit col))))
 (def files-col! (fn (_ f col) (f set! (lit col) col)))
 
-; TEXT written to F
+; TEXT written to F: a random file's into its record, a byte at a time
+; (DSKSOT)
 (def files-write!
   (fn (_ f text)
-    (File write (f get (lit fd)) text (str-byte-len text))
-    (f set! (lit written) (int+ (f get (lit written)) (str-byte-len text)))))
+    (if (eq? (f get (lit mode)) (lit random))
+      (List for-each
+        (fn (_ i) ((rest (f get (lit record))) (%files-ops-next f) (str-byte-ref text i)))
+        (List range 0 (str-byte-len text)))
+      (do (File write (f get (lit fd)) text (str-byte-len text))
+          (f set! (lit written) (int+ (f get (lit written)) (str-byte-len text)))))))
 
-; The next byte F reads, -1 at its end
+; The next byte F reads, -1 at its end.  A random file's comes from its
+; record, where a Control-Z is an end that does not stay (DSKSIN).
 (def files-byte
   (fn (_ f)
     (let ((b (f get (lit back))))
       (match
         ((not (null? b)) (do (f set! (lit back) ()) b))
+        ((eq? (f get (lit mode)) (lit random))
+          (let ((c ((first (f get (lit record))) (%files-ops-next f))))
+            (if (int= c %files-ctl-z) -1 c)))
         ((f get (lit eof)) -1)
         (#t
           (let ((c (%files-raw f)))
@@ -245,6 +272,7 @@
 ; file in it, as $READS leaves F_ORCT 0 then.
 (def files-get
   (fn (_ f r)
+    (f set! (lit ops) 0)
     (let ((ss (%files-sectors f r)))
       (let ((bytes (%files-read-at f (int* (first ss) files-sector) (int* (List second ss) files-sector))))
         (f set! (lit log) r)
@@ -257,6 +285,7 @@
 ; after it
 (def files-put!
   (fn (_ f r bytes)
+    (f set! (lit ops) 0)
     (let ((ss (%files-sectors f r)))
       (let ((at (int* (first ss) files-sector)) (n (int* (List second ss) files-sector)))
         (let ((old (%files-read-at f at n)) (k (List third ss)))
@@ -394,4 +423,4 @@
   files-sector files-open files-mode files-col files-col! files-write! files-byte files-back!
   files-end? files-size files-loc files-length files-block files-block! files-get files-put!
   files-close! files-wild? files-matching files-named files-shown files-file? files-there? files-kill!
-  files-rename! files-write-bytes! files-binary-byte)
+  files-rename! files-write-bytes! files-binary-byte files-record!)

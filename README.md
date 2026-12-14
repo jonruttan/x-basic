@@ -164,8 +164,9 @@ way (`lib/basic/gwbasic.x`), run by the same machine with
   DSKCOM.ASM and GIODSK.ASM run them. Each open file's data block is taken
   from the string space and given back at `CLOSE`, as `FRE` shows; `FIELD`
   points variables into it. The file is read and written in 128-byte
-  sectors, so `PUT` writes whole ones. `PRINT #`, `WRITE #` and `INPUT #`
-  of a random file are not here yet.
+  sectors, so `PUT` writes whole ones. `PRINT #`, `WRITE #`, `INPUT #`
+  and `LINE INPUT #` go through the record from where the last went, `GET`
+  and `PUT` starting it again; past its length is `FIELD overflow`.
 - **The directory.** `KILL`, `NAME ... AS`, `FILES` and `RESET`, as
   GIODSK.ASM runs them. A name with `*` or `?` matches as DOS matches one
   against an FCB, name to name and extension to extension, in either case;

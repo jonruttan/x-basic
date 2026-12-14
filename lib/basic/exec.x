@@ -43,7 +43,7 @@
   files-sector files-open files-mode files-col files-col! files-write! files-byte files-back! files-end?
   files-size files-loc files-length files-block files-block! files-get files-put! files-close!
   files-wild? files-matching files-named files-shown files-file? files-there? files-kill! files-rename!
-  files-write-bytes! files-binary-byte)
+  files-write-bytes! files-binary-byte files-record!)
 (import basic/cpu cpu-make cpu-call!)
 (import basic/parse basic-parse-line basic-parse-value basic-items)
 (import basic/mem
@@ -1248,14 +1248,12 @@
       (if (null? entry) (%bx-fail "BM") (rest entry)))))
 
 ; The file formula E numbers, open for MODE (FILGET, FILSCN): ?BM when it
-; is open for another, or not open.  PRINT #, WRITE # and INPUT # of a
-; random file are not here yet.
+; is open for another, or not open.  A random file is open for any: PRINT
+; #, WRITE # and INPUT # go through its record.
 (def %bx-file
   (fn (_ m e mode)
     (let ((f (%bx-open-file! m (%bx-file-number m e))))
-      (when (and (eq? (files-mode f) (lit random)) (not (eq? mode (lit random))))
-        (%bx-todo "a random file's PRINT #, WRITE # or INPUT #"))
-      (unless (eq? (files-mode f) mode) (%bx-fail "BM"))
+      (unless (or (eq? (files-mode f) mode) (eq? (files-mode f) (lit random))) (%bx-fail "BM"))
       f)))
 
 ; FD_DAT, the bytes of a file's data block before a random file's record
@@ -1422,6 +1420,9 @@
                         (mem-ffree! mem a (int+ %bx-block-head length))
                         (%bx-fail f))
                       (files-block! f a)
+                      (files-record! f
+                        (fn (_ i) (mem-peek mem (int+ (%bx-record-at f) i)))
+                        (fn (_ i b) (mem-poke! mem (int+ (%bx-record-at f) i) b)))
                       (files set! n (pair path f))
                       ())))))))))))
 
