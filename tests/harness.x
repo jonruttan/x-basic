@@ -27,20 +27,26 @@
 (import basic/cli basic-cli basic-fold-case-setting)
 (import basic/term basic-term-out basic-term-zeros)
 
-; The tape the machines SAVE to and LOAD from: a file in the temporary
-; directory named for this process, so suites running at once keep apart
-(def %basic-tape
-  (Str8 append (let ((t (Sys getenv "TMPDIR"))) (if (str? t) t "/tmp")) "/x-basic-"
-    (Str8 trim (mbf->str (mbf-int (Sys getpid)))) ".tape"))
+; A path in the temporary directory named for this process, ending in
+; TAIL, so spec files running at once keep apart.  The pid is read at the
+; call: the suite boots from a state image, which keeps the pid of the
+; process that wrote it.
+(def %basic-temp
+  (fn (_ tail)
+    (Str8 append (let ((t (Sys getenv "TMPDIR"))) (if (str? t) t "/tmp")) "/x-basic-"
+      (Str8 trim (mbf->str (mbf-int (Sys getpid)))) tail)))
+
+; The tape the machines SAVE to and LOAD from
+(def %basic-tape (fn (_) (%basic-temp ".tape")))
 
 ; The tape removed, when it is there
 (def %basic-tape-remove!
-  (fn (_) (when (File exists? %basic-tape) (File unlink %basic-tape))))
+  (fn (_) (when (File exists? (%basic-tape)) (File unlink (%basic-tape)))))
 
 ; TEXT written as the tape
 (def %basic-tape-write!
   (fn (_ text)
-    (let ((fd (File open %basic-tape (list 'wronly 'creat 'trunc))))
+    (let ((fd (File open (%basic-tape) (list 'wronly 'creat 'trunc))))
       (File write fd text (str-byte-len text))
       (File close fd))))
 
@@ -50,7 +56,7 @@
 ; as "N SYN " and each EOT shown as <EOT>
 (def %basic-tape-shown
   (fn (_)
-    (let ((fd (File open %basic-tape 'rdonly)) (buf (str-make %basic-tape-size)))
+    (let ((fd (File open (%basic-tape) 'rdonly)) (buf (str-make %basic-tape-size)))
       (let ((n (File read fd buf %basic-tape-size)))
         (File close fd)
         (let ((syn (let ((go (fn (self i) (if (and (int< i n) (int= (str-byte-ref buf i) 22)) (self (int+ i 1)) i))))
@@ -63,11 +69,9 @@
 
 ; Where a program's files are, its names after this: in the temporary
 ; directory named for this process, as the tape is
-(def %gw-file-prefix
-  (Str8 append (let ((t (Sys getenv "TMPDIR"))) (if (str? t) t "/tmp")) "/x-basic-"
-    (Str8 trim (mbf->str (mbf-int (Sys getpid)))) "-"))
+(def %gw-file-prefix (fn (_) (%basic-temp "-")))
 
-(def %gw-file-path (fn (_ name) (Str8 append %gw-file-prefix name)))
+(def %gw-file-path (fn (_ name) (Str8 append (%gw-file-prefix) name)))
 
 ; The file NAME holding TEXT
 (def %gw-file-write!
@@ -138,8 +142,8 @@
                            (first k)))))))
         (let ((m (basic-machine dialect basic-term-out basic-term-zeros in key)))
           (m set! (lit fold-case) fold)
-          (m set! (lit tape) %basic-tape)
-          (m set! (lit file-prefix) %gw-file-prefix)
+          (m set! (lit tape) (%basic-tape))
+          (m set! (lit file-prefix) (%gw-file-prefix))
           (unless (null? edit) (m set! (lit edit) (first edit)))
           (m set! (lit exit) (fn (_) (left set! (lit ended) #t)))
           (when boot (basic-boot m))
