@@ -140,9 +140,9 @@
 ; --- LOG and EXP ----------------------------------------------------------
 
 ; Hart 2524: LOG2 of the fraction as P/Q
-(def %ma-logp
-  (List map %ma-single
-    (list (list 232 367 31 203) (list 44 143 103 203) (list 165 315 215 204) (list 251 177 203 202))))
+(def %ma-logp-rows
+  (list (list 232 367 31 203) (list 44 143 103 203) (list 165 315 215 204) (list 251 177 203 202)))
+(def %ma-logp (List map %ma-single %ma-logp-rows))
 (def %ma-logq
   (List map %ma-single
     (list (list 0 0 0 201) (list 342 260 115 203) (list 12 162 21 203) (list 364 4 65 177))))
@@ -163,10 +163,20 @@
 (def %ma-log2e (%ma-bxdx 100470 125073))
 
 ; Hart 1302: 2 to a fraction
-(def %ma-expcn
-  (List map %ma-single
-    (list (list 174 210 131 164) (list 340 227 46 167) (list 304 35 36 172) (list 136 120 143 174)
-          (list 32 376 165 176) (list 30 162 61 200) (list 0 0 0 201))))
+(def %ma-expcn-rows
+  (list (list 174 210 131 164) (list 340 227 46 167) (list 304 35 36 172) (list 136 120 143 174)
+        (list 32 376 165 176) (list 30 162 61 200) (list 0 0 0 201)))
+(def %ma-expcn (List map %ma-single %ma-expcn-rows))
+
+; A table's bytes as the source lays it out: the count of its
+; coefficients, then each one's four bytes
+(def %ma-table-bytes
+  (fn (_ rows)
+    (pair (List length rows) (List map %ma-octal (List fold (fn (_ acc r) (List append acc r)) () rows)))))
+
+; $LOGP's and $EXPCN's bytes, which a protected SAVE encodes with
+(def m86-logp-bytes (fn (_) (%ma-table-bytes %ma-logp-rows)))
+(def m86-expcn-bytes (fn (_) (%ma-table-bytes %ma-expcn-rows)))
 
 ; e to the X ($EXP): Y = X * LOG2(e); 2^INT(Y) made as an exponent, 2 to
 ; the fraction by the polynomial, and the two multiplied.  At 128 or more
@@ -357,4 +367,4 @@
 
 (provide basic/mbf86-math
   m86-sqr m86-log m86-exp m86-sin m86-cos m86-tan m86-atn m86-power
-  m86-rnd m86-rnd-seed m86-randomize)
+  m86-rnd m86-rnd-seed m86-randomize m86-logp-bytes m86-expcn-bytes)

@@ -176,8 +176,13 @@ way (`lib/basic/gwbasic.x`), run by the same machine with
   as DSKCOM.ASM runs them, `.BAS` put after a name with no dot. `SAVE`
   writes the program's bytes, or with `,A` its listing; `LOAD` reads
   either, a listing's lines entered as typed. `,R` runs the program with
-  the files left open. `MERGE` takes a listing only. `SAVE` with `,P` is
-  not here yet.
+  the files left open. `MERGE` takes a listing only.
+- **Protected programs.** `SAVE` with `,P` writes the program's bytes
+  encoded as GIODSK.ASM's PENCOD encodes them; `LOAD` decodes them. The
+  program then runs, and `LIST`, `EDIT`, a numbered line typed and any
+  `SAVE` but `,P` are an `Illegal function call`, as are `PEEK`, `POKE`
+  and `USR` in the line typed. `NEW`, or loading another program, ends
+  it.
 - **Leaving.** `SYSTEM`, typed or in a program, closes every file and
   ends the session, as GIODSK.ASM does, with no `Ok`.
 - **Errors.** `ON ERROR GOTO`, `RESUME` (the erring statement, `NEXT` or

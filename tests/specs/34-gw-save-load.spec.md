@@ -165,12 +165,13 @@ X<CR><LF>
 <^Z><^Z>
 ```
 
-### File not found, Syntax error, and SAVE with ,P
+### File not found, Syntax error, and SAVE with ,P of no program
 
 ```x
 (do (%gw-files-remove! (list "X.BAS"))
     (%gw-typed "LOAD \"NONE\"\nSAVE \"X\",Q\nSAVE \"X\",AB\nLOAD \"X\",S\nSAVE \"X\",P\nSAVE \"\"")
-    (basic-term-out (Str8 append (%gw-file-shown "X.BAS") "\n"))
+    (basic-term-out (Str8 append (%gw-file-bytes "X.BAS") "\n"))
+    (%gw-files-remove! (list "X.BAS"))
     ())
 ```
 ---
@@ -188,10 +189,9 @@ LOAD "X",S
 Syntax error
 Ok
 SAVE "X",P
-SAVE with ,P is not in x-basic yet
 Ok
 SAVE ""
 Bad file name
 Ok
-<none>
+254 79 119 26
 ```
