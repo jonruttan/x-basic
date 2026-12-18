@@ -1686,6 +1686,22 @@
 
 ; --- statements -----------------------------------------------------------
 
+; DELETE FROM-TO, as GWLIST.ASM runs it: FROM nil is 0 and TO nil is
+; 65530 (SCNLIN).  Line TO must be in the program and FROM no later than
+; it, or ?FC.  Ok is printed before the lines go, and the program goes on
+; to MAIN with nothing run after (FINI): the answer is loaded's.
+(def %bx-delete
+  (fn (_ m from to)
+    (let ((lo (if (null? from) 0 from)) (hi (if (null? to) 65530 to))
+          (lines (m get (lit lines))))
+      (unless (and (List any? (fn (_ l) (int= (first l) hi)) lines) (not (int< hi lo)))
+        (%bx-fail "FC"))
+      (%bx-out m (%bx-dialect m (lit ready)))
+      (%bx-newline m)
+      (%bx-program! m
+        (List filter (fn (_ l) (or (int< (first l) lo) (int< hi (first l)))) lines))
+      (lit loaded))))
+
 ; Where line INDEX begins
 (def %bx-at-line
   (fn (_ m i) (pair i (List third (%bx-line-ref m i)))))
@@ -2325,6 +2341,7 @@
         ((eq? tag (lit new)) (%bx-new m))
         ; SYSTEM: every file closed (CLSALL), then the session ends
         ((eq? tag (lit system)) (do (%bx-close-all! m) (lit system)))
+        ((eq? tag (lit delete)) (%bx-delete m (List second st) (List third st)))
         ; TRON and TROFF: the trace flag (TRCFLG) set or cleared
         ((eq? tag (lit tron)) (do (m set! (lit trace) #t) ()))
         ((eq? tag (lit troff)) (do (m set! (lit trace) #f) ()))

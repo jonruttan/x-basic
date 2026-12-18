@@ -188,6 +188,11 @@ way (`lib/basic/gwbasic.x`), run by the same machine with
 - **Tracing.** After `TRON`, each program line prints its number in
   brackets as it begins, as GWMAIN.ASM prints it; `TROFF`, `NEW` or a
   `LOAD` ends it.
+- **Deleting lines.** `DELETE N-M`, `DELETE N` or `DELETE -M` removes
+  those lines, as GWLIST.ASM does: the last line must be in the program,
+  so `DELETE` alone or `DELETE N-` is an `Illegal function call`. It
+  prints `Ok` before the lines go and clears the variables; in a program
+  nothing runs after it.
 - **Errors.** `ON ERROR GOTO`, `RESUME` (the erring statement, `NEXT` or
   a line), `ERROR` and the numbers `ERR` and `ERL` give, as GWMAIN.ASM
   traps them: the line typed is trapped too (`ERL` 65535), an error in
