@@ -1921,9 +1921,15 @@
           ((int= (Vector length (m get (lit prog))) 0) (lit end))
           (#t (%bx-at-line m 0))))))
 
+; What SCRTCH clears with the program: the trace (TOFF) and the protection
+(def %bx-scratch!
+  (fn (_ m)
+    (m set! (lit trace) #f)
+    (m set! (lit protected) #f)))
+
 (def %bx-new
   (fn (_ m)
-    (do (m set! (lit protected) #f)
+    (do (%bx-scratch! m)
         (%bx-program! m ())
         (lit end))))
 
@@ -2086,7 +2092,7 @@
       (let ((done (fn (_) (files-close! f) (m set! (lit keep-files) #f))))
         (m set! (lit keep-files) keep)
         (guard (x (do (done) (error x)))
-          (do (m set! (lit protected) #f) (%bx-program! m ()) (%bx-read-program! m f)))
+          (do (%bx-scratch! m) (%bx-program! m ()) (%bx-read-program! m f)))
         (done)
         (if (and run (int< 0 (Vector length (m get (lit prog))))) (%bx-at-line m 0) (lit ended))))))
 
@@ -2319,6 +2325,9 @@
         ((eq? tag (lit new)) (%bx-new m))
         ; SYSTEM: every file closed (CLSALL), then the session ends
         ((eq? tag (lit system)) (do (%bx-close-all! m) (lit system)))
+        ; TRON and TROFF: the trace flag (TRCFLG) set or cleared
+        ((eq? tag (lit tron)) (do (m set! (lit trace) #t) ()))
+        ((eq? tag (lit troff)) (do (m set! (lit trace) #f) ()))
         ((eq? tag (lit save)) (%bx-save m))
         ((eq? tag (lit load)) (%bx-load m))
         ((eq? tag (lit save-file)) (%bx-save-file m (List second st) (List third st)))
@@ -2388,6 +2397,15 @@
     (let ((pos (%bx-after-line m index)))
       (if (and (null? pos) (not (int< index 0)) (m get-or #f (lit in-error))) (%bx-fail "NR") pos))))
 
+; Under TRON, the line number in brackets as a program line begins (GONE4):
+; STS its whole statement list, as a jump to it or the run onto it gives
+(def %bx-trace
+  (fn (_ m index sts)
+    (unless (int< index 0)
+      (let ((line (%bx-line-ref m index)))
+        (when (same? sts (List third line))
+          (%bx-out m (Str8 append "[" (%bx-linprt m (first line)) "]")))))))
+
 ; Run from POS to an END, a STOP or the program's end: answers end or stop,
 ; or loaded after a LOAD.  While ON ERROR is set each statement runs under
 ; the trap.
@@ -2401,6 +2419,7 @@
                         (%bx-sweep m)
                         (m set! (lit index) index)
                         (m set! (lit line) (if (int< index 0) () (first (%bx-line-ref m index))))
+                        (when (m get-or #f (lit trace)) (%bx-trace m index sts))
                         (let ((r (if (null? (m get-or () (lit on-error)))
                                    (%bx-statement m (first sts) index (rest sts))
                                    (guard (e (%bx-trap m e pos))

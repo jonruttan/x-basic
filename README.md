@@ -185,6 +185,9 @@ way (`lib/basic/gwbasic.x`), run by the same machine with
   it.
 - **Leaving.** `SYSTEM`, typed or in a program, closes every file and
   ends the session, as GIODSK.ASM does, with no `Ok`.
+- **Tracing.** After `TRON`, each program line prints its number in
+  brackets as it begins, as GWMAIN.ASM prints it; `TROFF`, `NEW` or a
+  `LOAD` ends it.
 - **Errors.** `ON ERROR GOTO`, `RESUME` (the erring statement, `NEXT` or
   a line), `ERROR` and the numbers `ERR` and `ERL` give, as GWMAIN.ASM
   traps them: the line typed is trapped too (`ERL` 65535), an error in
