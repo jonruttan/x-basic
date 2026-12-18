@@ -733,7 +733,8 @@
   (list (pair "END" (lit end)) (pair "STOP" (lit stop)) (pair "RETURN" (lit return))
         (pair "RESTORE" (lit restore)) (pair "NEW" (lit new)) (pair "CLEAR" (lit clear))
         (pair "CONT" (lit cont)) (pair "SAVE" (lit save)) (pair "LOAD" (lit load))
-        (pair "WEND" (lit wend)) (pair "SYSTEM" (lit system))))
+        (pair "WEND" (lit wend)) (pair "SYSTEM" (lit system))
+        (pair "TRON" (lit tron)) (pair "TROFF" (lit troff))))
 
 ; ELSE N or ELSE statements: (else), the statements after it its clause
 (def %bp-else
