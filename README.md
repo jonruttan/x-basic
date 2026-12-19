@@ -177,6 +177,12 @@ way (`lib/basic/gwbasic.x`), run by the same machine with
   writes the program's bytes, or with `,A` its listing; `LOAD` reads
   either, a listing's lines entered as typed. `,R` runs the program with
   the files left open. `MERGE` takes a listing only.
+- **Chaining programs.** `CHAIN "F",LINE,ALL,DELETE N-M` runs the
+  program in `F` from `LINE`, as FIVEO.ASM does. It keeps the variables
+  and arrays that `COMMON` names, or every one with `ALL`, along with
+  `OPTION BASE` and the open files. `CHAIN MERGE` enters the file's lines
+  among the program's, once `DELETE` has taken out those lines, and keeps
+  the letters' types.
 - **Protected programs.** `SAVE` with `,P` writes the program's bytes
   encoded as GIODSK.ASM's PENCOD encodes them; `LOAD` decodes them. The
   program then runs, and `LIST`, `EDIT`, a numbered line typed and any
