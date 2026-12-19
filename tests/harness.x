@@ -23,7 +23,7 @@
 (import basic/mbf86
   m86-read m86->str m86-add m86-sub m86-mul m86-div m86-idiv m86-mod m86->bytes m86->single m86->double
   m86-cint m86-floor m86-neg)
-(import basic/exec basic-machine basic-boot basic-type)
+(import basic/exec basic-machine basic-boot basic-type basic-auto-break!)
 (import basic/cli basic-cli basic-fold-case-setting)
 (import basic/term basic-term-out basic-term-zeros)
 
@@ -116,13 +116,18 @@
   (fn (_ names)
     (List for-each (fn (_ name) (when (File exists? (%gw-file-path name)) (File unlink (%gw-file-path name)))) names)))
 
+; The line of TEXT that is ctrl-c pressed in place of a line: the byte the
+; key sends
+(def %basic-ctrl-c (bytes->str (list 3)))
+
 ; TEXT's lines typed into a new DIALECT machine, shown as a terminal shows
 ; them: each typed line, then what it printed.  REPLIES are the lines typed
 ; in answer to INPUT, shown as they are read.  FOLD is the machine's
 ; fold-case; BOOT, whether the machine is started first, REPLIES then
 ; answering its questions.  KEYS are the keys GET reads, each shown as it
 ; is read.  EDIT, when given, is the machine's edit.  The lines after one
-; that ends the session (SYSTEM) are not typed.
+; that ends the session (SYSTEM) are not typed.  A line that is
+; %basic-ctrl-c is not shown: the machine's break is called.
 (def %basic-typed-boot
   (fn (_ dialect boot fold text replies keys . edit)
     (let ((left (Dict make)))
@@ -150,7 +155,8 @@
           (List for-each
             (fn (_ line)
               (unless (left get-or #f (lit ended))
-                (basic-term-out line) (basic-term-out "\n") (basic-type m line)))
+                (if (str=? line %basic-ctrl-c) (basic-auto-break! m)
+                  (do (basic-term-out line) (basic-term-out "\n") (basic-type m line)))))
             (Str8 split "\n" text)))))))
 
 (def %basic-typed-on (fn (_ fold text replies) (%basic-typed-boot m6502-dialect #f fold text replies "")))

@@ -107,6 +107,16 @@
       ; the current line EDIT . names (DOT): the last line typed, listed,
       ; edited or stopped by an error
       (m set! (lit dot) 0)
+      ; AUTO (AUTFLG), the line it numbers next (AUTLIN), its step
+      ; (AUTINC), none until an AUTO sets one, and whether the line it
+      ; numbered is in the program, its number printed with a *; the
+      ; number printed for a machine with no edit, the next line typed
+      ; after it
+      (m set! (lit auto) #f)
+      (m set! (lit auto-line) 0)
+      (m set! (lit auto-inc) 0)
+      (m set! (lit auto-star) #f)
+      (m set! (lit auto-shown) ())
       (%bx-index! m ())
       (%bx-clear! m)
       (when (dialect has? (lit fac)) (%bx-page-zero! m))
@@ -1746,6 +1756,27 @@
                   (unless (null? trap) (m set! (lit on-error) (to get-or trap trap))))
                 (lit ended)))))))))
 
+; AUTO START,INC, as GWMAIN.ASM's AUTO sets it up: START the line MAIN
+; numbers next (dot: the current line), INC the step (nil: the last
+; AUTO's); ?FC for a step of 0.  It goes on to MAIN, which prints no Ok;
+; in a program nothing runs after it.
+(def %bx-auto
+  (fn (_ m start inc)
+    (let ((inc (if (null? inc) (m get (lit auto-inc)) inc)))
+      (when (int= inc 0) (%bx-fail "FC"))
+      (m set! (lit auto-inc) inc)
+      (m set! (lit auto-line) (if (eq? start (lit dot)) (m get (lit dot)) start))
+      (m set! (lit auto) #t)
+      (lit loaded))))
+
+; The next line AUTO numbers once line N is typed: N plus the step, AUTO
+; ended past the dialect's last line (AUTRES)
+(def %bx-auto-next!
+  (fn (_ m n)
+    (let ((k (int+ n (m get (lit auto-inc)))))
+      (if (int< (%bx-dialect m (lit line-max)) k) (m set! (lit auto) #f)
+        (m set! (lit auto-line) k)))))
+
 ; Where line INDEX begins
 (def %bx-at-line
   (fn (_ m i) (pair i (List third (%bx-line-ref m i)))))
@@ -1981,11 +2012,13 @@
           ((int= (Vector length (m get (lit prog))) 0) (lit end))
           (#t (%bx-at-line m 0))))))
 
-; What SCRTCH clears with the program: the trace (TOFF) and the protection
+; What SCRTCH clears with the program: the trace (TOFF), the protection
+; and AUTO
 (def %bx-scratch!
   (fn (_ m)
     (m set! (lit trace) #f)
-    (m set! (lit protected) #f)))
+    (m set! (lit protected) #f)
+    (m set! (lit auto) #f)))
 
 (def %bx-new
   (fn (_ m)
@@ -2394,6 +2427,7 @@
         ((eq? tag (lit system)) (do (%bx-close-all! m) (lit system)))
         ((eq? tag (lit delete)) (%bx-delete m (List second st) (List third st)))
         ((eq? tag (lit renum)) (%bx-renum m (List second st) (List third st) (List ref 3 st)))
+        ((eq? tag (lit auto)) (%bx-auto m (List second st) (List third st)))
         ; TRON and TROFF: the trace flag (TRCFLG) set or cleared
         ((eq? tag (lit tron)) (do (m set! (lit trace) #t) ()))
         ((eq? tag (lit troff)) (do (m set! (lit trace) #f) ()))
@@ -2622,12 +2656,19 @@
                 (#t (Err text r)))))
           (%bx-where m))))))
 
-; Line N stored; ?OM when it does not fit, and the ready prompt after it
+; Line N stored; ?OM when it does not fit, and the ready prompt after it.
+; Under AUTO the next number is set first, and a blank line neither
+; deletes the line nor is an error.
 (def %bx-stored
   (fn (_ m n text)
     (m set! (lit line) ())
     (m set! (lit dot) n)
-    (let ((r (%bx-guarded (fn (_) (do (%bx-store! m n text) ())))))
+    (let ((r (%bx-guarded
+               (fn (_)
+                 (let ((auto (m get (lit auto))))
+                   (when auto (%bx-prochk m) (%bx-auto-next! m n))
+                   (unless (and auto (%bx-blank? text)) (%bx-store! m n text))
+                   ())))))
       (unless (null? r)
         (%bx-report m r)
         (%bx-ready m)))))
@@ -2653,11 +2694,39 @@
                 (when (not (int< (%bx-dialect m (lit line-max)) (first got)))
                   (pair (first got) (Str8 sub (rest got) (int- n (rest got)) text)))))))))))
 
+; A line's text after its number: under AUTO, the * printed after it
+; skipped, and the blank after that (MAINBX)
+(def %bx-auto-text
+  (fn (_ m text)
+    (if (and (m get (lit auto)) (m get (lit auto-star))
+             (int< 0 (Str8 length text)) (int= (str-byte-ref text 0) 42))
+      (let ((k (if (and (int< 1 (Str8 length text)) (int= (str-byte-ref text 1) 32)) 2 1)))
+        (Str8 sub k (int- (Str8 length text) k) text))
+      text)))
+
 ; A line stored when it starts with a line number, else run
 (def %bx-typed
   (fn (_ m text)
     (let ((got (%bx-numbered m text)))
-      (if (null? got) (%bx-direct m text) (%bx-stored m (first got) (rest got))))))
+      (if (null? got) (%bx-direct m text) (%bx-stored m (first got) (%bx-auto-text m (rest got)))))))
+
+; What MAIN prints under AUTO before the line is read, nil without: the
+; number AUTO gives the line, then * when the program has that line
+; already, else a blank
+(def %bx-auto-shown
+  (fn (_ m)
+    (when (m get (lit auto))
+      (let ((n (m get (lit auto-line))))
+        (m set! (lit auto-star) (not (null? ((m get (lit at)) get n))))
+        (Str8 append (%bx-linprt m n) (if (m get (lit auto-star)) "*" " "))))))
+
+; Ctrl-C at the line AUTO numbered: AUTO ended and a new line begun
+; (EDTBRK), MAIN going on with no ready prompt
+(def basic-auto-break!
+  (fn (_ m)
+    (m set! (lit auto) #f)
+    (m set! (lit auto-shown) ())
+    (%bx-newline m)))
 
 ; --- starting up ----------------------------------------------------------
 
@@ -2752,10 +2821,27 @@
 ; A line typed, upper-cased outside its strings, REM and DATA when the
 ; machine folds case.  The terminal has shown its new line; the zero bytes
 ; after it are the machine's, as INLIN ends with CRDO.
+;
+; Under AUTO each line is begun with its number, as GW-BASIC's screen
+; shows it: handed to the machine's edit, which answers the line as
+; typed, nil for ctrl-c; a machine with no edit prints the number and
+; types the next line after it.
 (def basic-type
   (fn (_ m text)
-    (%bx-nulls m)
-    (%bx-typed m (if (m get (lit fold-case)) (basic-fold (m get (lit dialect)) text) text))))
+    (let ((go (fn (self text)
+                (let ((shown (m get-or () (lit auto-shown))))
+                  (m set! (lit auto-shown) ())
+                  (%bx-nulls m)
+                  (let ((text (if (null? shown) text (Str8 append shown text))))
+                    (%bx-typed m (if (m get (lit fold-case)) (basic-fold (m get (lit dialect)) text) text)))
+                  (let ((shown (%bx-auto-shown m)) (edit (m get-or () (lit edit))))
+                    (match
+                      ((null? shown) ())
+                      ((null? edit) (do (%bx-out m shown) (m set! (lit auto-shown) shown)))
+                      (#t (let ((typed (edit shown)))
+                            (m set! (lit col) 0)
+                            (if (null? typed) (basic-auto-break! m) (self typed))))))))))
+      (go text))))
 
 (provide basic/exec basic-machine basic-boot basic-boot-begin! basic-boot-prompt basic-boot-answer!
-  basic-type basic-tape-file)
+  basic-type basic-auto-break! basic-tape-file)
