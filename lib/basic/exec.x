@@ -1702,6 +1702,50 @@
         (List filter (fn (_ l) (or (int< (first l) lo) (int< hi (first l)))) lines))
       (lit loaded))))
 
+; RENUM NN,MM,INC, as GWMAIN.ASM's RESEQ runs it: the lines from MM on
+; numbered from NN by INC (nil: 10, 0 and 10).  ?FC for an increment of
+; 0, for a line before MM numbered NN or after, and for a number past
+; 65529.  Each line number in the program is changed with its line
+; (SCCLIN, SCCPTR), and one not in it prints Undefined line, the old
+; numbers given, and stays.  The program keeps its size, so its bytes
+; are written in place and the variables kept; it ends at READY.
+(def %bx-renum
+  (fn (_ m nn mm inc)
+    (let ((nn (if (null? nn) 10 nn)) (mm (if (null? mm) 0 mm)) (inc (if (null? inc) 10 inc))
+          (lines (m get (lit lines))) (refs (%bx-dialect m (lit renumber-refs))))
+      (when (int= inc 0) (%bx-fail "FC"))
+      (let ((below (fn (_ k) (List length (List filter (fn (_ l) (int< (first l) k)) lines)))))
+        (when (int< (below nn) (below mm)) (%bx-fail "FC"))
+        (let ((from (below mm)) (to (Dict make)))
+          (let ((news (List map
+                        (fn (_ i) (let ((n (first (List ref i lines))))
+                                    (if (int< i from) n (int+ nn (int* inc (int- i from))))))
+                        (List range 0 (List length lines)))))
+            (List for-each (fn (_ n) (when (int< 65529 n) (%bx-fail "FC"))) news)
+            (List for-each (fn (_ i) (to set! (first (List ref i lines)) (List ref i news)))
+              (List range 0 (List length lines)))
+            (let ((mem (%bx-mem m)) (addrs (m get (lit addrs))) (dialect (m get (lit dialect))))
+              (let ((renumbered
+                      (List map
+                        (fn (_ i)
+                          (let ((line (List ref i lines)) (a (Vector ref i addrs)))
+                            (let ((got (refs (first (List ref 3 line)) (fn (_ v) (to get-or () v)))))
+                              (List for-each
+                                (fn (_ v)
+                                  (%bx-fresh m)
+                                  (%bx-out m (Str8 append "Undefined line " (%bx-linprt m v)
+                                               (%bx-dialect m (lit in-text)) (%bx-linprt m (first line)))))
+                                (rest got))
+                              (mem-word! mem (int+ a 2) (List ref i news))
+                              (mem-write! mem (int+ a 4) (first got))
+                              (%bx-line dialect (List ref i news) (%bx-spelled m (first got))))))
+                        (List range 0 (List length lines)))))
+                (m set! (lit lines) renumbered)
+                (%bx-index! m (List map (fn (_ i) (Vector ref i addrs)) (List range 0 (Vector length addrs))))
+                (let ((trap (m get-or () (lit on-error))))
+                  (unless (null? trap) (m set! (lit on-error) (to get-or trap trap))))
+                (lit ended)))))))))
+
 ; Where line INDEX begins
 (def %bx-at-line
   (fn (_ m i) (pair i (List third (%bx-line-ref m i)))))
@@ -1963,6 +2007,13 @@
         (do (%bx-out m "SAVED") (%bx-newline m) ())
         (%bx-tape-error m)))))
 
+; A line's crunched BYTES as text: by the dialect's LIST where it spells
+; crunched bytes, else detokenized
+(def %bx-spelled
+  (fn (_ m bs)
+    (let ((dialect (m get (lit dialect))))
+      ((dialect get-or (fn (_ bs) (basic-detokenize dialect bs)) (lit list-text)) bs))))
+
 ; The lines of program BYTES, as LNKPRG walks them to a link whose high
 ; byte is zero, each line's text its tokens spelled out: by the dialect's
 ; LIST where it spells crunched bytes, and to its end as the dialect's
@@ -1980,7 +2031,7 @@
                                     (#t (self (rest bs) (pair (first bs) acc)))))))
                         (go bs ())))
                     (lit line-cut)))
-            (spell (dialect get-or (fn (_ bs) (basic-detokenize dialect bs)) (lit list-text))))
+            (spell (fn (_ bs) (%bx-spelled m bs))))
         (let ((go (fn (self bs acc)
                     (if (or (int< (List length bs) 4) (int= (List second bs) 0)) (List reverse acc)
                       (let ((cut (upto (List drop 4 bs))))
@@ -2342,6 +2393,7 @@
         ; SYSTEM: every file closed (CLSALL), then the session ends
         ((eq? tag (lit system)) (do (%bx-close-all! m) (lit system)))
         ((eq? tag (lit delete)) (%bx-delete m (List second st) (List third st)))
+        ((eq? tag (lit renum)) (%bx-renum m (List second st) (List third st) (List ref 3 st)))
         ; TRON and TROFF: the trace flag (TRCFLG) set or cleared
         ((eq? tag (lit tron)) (do (m set! (lit trace) #t) ()))
         ((eq? tag (lit troff)) (do (m set! (lit trace) #f) ()))

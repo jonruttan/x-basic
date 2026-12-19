@@ -229,6 +229,36 @@
                   (#t (self (rest bs) (pair (first bs) acc)))))))
       (go bytes ()))))
 
+(def %gw-error-token 167)
+(def %gw-goto-token 137)
+
+; A line's crunched BYTES with each line number constant (LINCON) put
+; through LOOK, as RENUM's SCCLIN and SCCPTR change them: LOOK answers the
+; new number, or nil for a line not in the program, which keeps its
+; number.  The 0 of ON ERROR GOTO 0 is not looked up.  Constants are
+; passed over whole and blanks skipped, as CHRGTR reads them: (BYTES .
+; NUMBERS NOT FOUND)
+(def %gw-renumber-refs
+  (fn (_ bytes look)
+    (let ((go (fn (self bs state acc missing)
+                (if (null? bs) (pair (List reverse acc) (List reverse missing))
+                  (let ((b (first bs)))
+                    (match
+                      ((int= b %gw-lincon)
+                        (let ((v (int| (List second bs) (int<< (List third bs) 8))))
+                          (let ((new (if (and (int= state 2) (int= v 0)) v (look v))))
+                            (self (List drop 3 bs) 0
+                              (List append (List reverse (pair b (%gw-word-bytes (if (null? new) v new)))) acc)
+                              (if (null? new) (pair v missing) missing)))))
+                      ((and (not (int< b %gw-octcon)) (not (int< %gw-dblcon b)))
+                        (let ((k (int+ 1 (%gw-constant-length b))))
+                          (self (List drop k bs) 0 (List append (List reverse (List take k bs)) acc) missing)))
+                      ((%gw-blank? b) (self (rest bs) state (pair b acc) missing))
+                      ((int= b %gw-error-token) (self (rest bs) 1 (pair b acc) missing))
+                      ((and (int= b %gw-goto-token) (int= state 1)) (self (rest bs) 2 (pair b acc) missing))
+                      (#t (self (rest bs) 0 (pair b acc) missing))))))))
+      (go bytes 0 () ()))))
+
 (def %gw-unconstant
   (fn (_ bs)
     (let ((t (first bs)) (bs (rest bs)))
@@ -514,6 +544,8 @@
       ; SAVE ,P and LOAD of what it writes: the program's bytes encoded
       ; and decoded
       (lit protect) (pair %gw-pencod %gw-pdecod)
+      ; RENUM's line number constants changed in a line's bytes
+      (lit renumber-refs) %gw-renumber-refs
       ; FIN reads a constant from the text as typed
       (lit number-text) (lit raw)
       (lit numbers) %gw-numbers

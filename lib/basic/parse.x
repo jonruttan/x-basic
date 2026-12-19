@@ -667,6 +667,19 @@
           (pair (list (list (lit list) (first from) (first to))) (rest to)))
         (pair (list (list (lit list) (first from) (first from))) (rest from))))))
 
+; RENUM [NN][,[MM][,INC]], as RESEQ scans it: NN and MM nil when not
+; given; INC after a second comma, 0 when it has no digits (LINGET)
+(def %bp-renum
+  (fn (_ d ts)
+    (let ((opt (fn (_ ts) (if (%bp-digit? (%bp-byte ts)) (%bp-line-number d ts) (pair () ts)))))
+      (let ((nn (opt ts)))
+        (if (%bp-end? (rest nn)) (pair (list (list (lit renum) (first nn) () ())) (rest nn))
+          (let ((mm (opt (%bp-expect-c (rest nn) ","))))
+            (if (%bp-end? (rest mm)) (pair (list (list (lit renum) (first nn) (first mm) ())) (rest mm))
+              (let ((inc (opt (%bp-expect-c (rest mm) ","))))
+                (pair (list (list (lit renum) (first nn) (first mm) (if (null? (first inc)) 0 (first inc))))
+                      (rest inc))))))))))
+
 ; EDIT N, or EDIT . for the current line (LINSPC)
 (def %bp-edit
   (fn (_ d ts)
@@ -888,6 +901,7 @@
                     ((and (d get-or #f (lit files)) (null? (first (%bp-digits ts)))) (%bp-load d ts #t))
                     (#t (%bp-jump d ts (lit run)))))
                 ((str=? word "LIST") (%bp-list d ts))
+                ((str=? word "RENUM") (%bp-renum d ts))
                 ; DELETE's range, scanned as LIST's is (SCNLIN)
                 ((str=? word "DELETE")
                   (let ((got (%bp-list d ts)))

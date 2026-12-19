@@ -193,6 +193,12 @@ way (`lib/basic/gwbasic.x`), run by the same machine with
   so `DELETE` alone or `DELETE N-` is an `Illegal function call`. It
   prints `Ok` before the lines go and clears the variables; in a program
   nothing runs after it.
+- **Renumbering.** `RENUM NN,MM,INC` numbers the lines from `MM` on,
+  starting at `NN` and going up by `INC` (10, 0 and 10 when not given),
+  as GWMAIN.ASM's RESEQ does. The line numbers after `GOTO`, `GOSUB`,
+  `THEN`, `ELSE` and the like change with their lines; one that is not a
+  line of the program prints `Undefined line` and stays. The variables
+  are kept.
 - **Errors.** `ON ERROR GOTO`, `RESUME` (the erring statement, `NEXT` or
   a line), `ERROR` and the numbers `ERR` and `ERL` give, as GWMAIN.ASM
   traps them: the line typed is trapped too (`ERL` 65535), an error in
