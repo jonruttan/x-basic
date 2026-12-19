@@ -680,6 +680,21 @@
                 (pair (list (list (lit renum) (first nn) (first mm) (if (null? (first inc)) 0 (first inc))))
                       (rest inc))))))))))
 
+; AUTO [N|.][,[INC]] as (auto START INC): START 10 when nothing follows,
+; the current line for ., else the number LINGET reads, 0 for none; INC
+; 10 after START alone, nil for the last AUTO's after a bare comma, else
+; the number read, 0 for none
+(def %bp-auto
+  (fn (_ d ts)
+    (let ((opt (fn (_ ts) (if (%bp-digit? (%bp-byte ts)) (%bp-line-number d ts) (pair 0 ts)))))
+      (if (%bp-end? ts) (pair (list (list (lit auto) 10 10)) ts)
+        (let ((start (if (%bp-c? ts ".") (pair (lit dot) (rest ts)) (opt ts))))
+          (if (%bp-end? (rest start)) (pair (list (list (lit auto) (first start) 10)) (rest start))
+            (let ((ts (%bp-expect-c (rest start) ",")))
+              (if (%bp-end? ts) (pair (list (list (lit auto) (first start) ())) ts)
+                (let ((inc (opt ts)))
+                  (pair (list (list (lit auto) (first start) (first inc))) (rest inc)))))))))))
+
 ; EDIT N, or EDIT . for the current line (LINSPC)
 (def %bp-edit
   (fn (_ d ts)
@@ -902,6 +917,7 @@
                     (#t (%bp-jump d ts (lit run)))))
                 ((str=? word "LIST") (%bp-list d ts))
                 ((str=? word "RENUM") (%bp-renum d ts))
+                ((str=? word "AUTO") (%bp-auto d ts))
                 ; DELETE's range, scanned as LIST's is (SCNLIN)
                 ((str=? word "DELETE")
                   (let ((got (%bp-list d ts)))

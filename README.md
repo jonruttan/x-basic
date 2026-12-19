@@ -199,6 +199,12 @@ way (`lib/basic/gwbasic.x`), run by the same machine with
   `THEN`, `ELSE` and the like change with their lines; one that is not a
   line of the program prints `Undefined line` and stays. The variables
   are kept.
+- **Numbering lines as they are typed.** `AUTO N,INC` prints each line's
+  number before it is typed, starting at `N` and going up by `INC` (10
+  and 10 when not given, the last step after a bare comma), as
+  GWMAIN.ASM does. A `*` after the number says the line is there
+  already: a blank line keeps it, and a line typed replaces it. Ctrl-C
+  ends it, as does a number past 65529.
 - **Errors.** `ON ERROR GOTO`, `RESUME` (the erring statement, `NEXT` or
   a line), `ERROR` and the numbers `ERR` and `ERL` give, as GWMAIN.ASM
   traps them: the line typed is trapped too (`ERL` 65535), an error in
