@@ -45,7 +45,7 @@
   files-wild? files-matching files-named files-shown files-file? files-there? files-kill! files-rename!
   files-write-bytes! files-binary-byte files-record!)
 (import basic/cpu cpu-make cpu-call!)
-(import basic/parse basic-parse-line basic-parse-value basic-items)
+(import basic/parse basic-parse-line basic-parse-value basic-items basic-parse-common)
 (import basic/mem
   mem-peek mem-poke! mem-word mem-word! mem-write! mem-read mem-make mem-at mem-clear! mem-string!
   mem-free mem-program! mem-var mem-var! mem-array-new! mem-array-erase! mem-element mem-falloc!
@@ -1702,15 +1702,21 @@
 ; to MAIN with nothing run after (FINI): the answer is loaded's.
 (def %bx-delete
   (fn (_ m from to)
+    (let ((kept (%bx-deleted m from to)))
+      (%bx-out m (%bx-dialect m (lit ready)))
+      (%bx-newline m)
+      (%bx-program! m kept)
+      (lit loaded))))
+
+; The program's lines with FROM-TO taken out, checked as DELETE checks
+; them
+(def %bx-deleted
+  (fn (_ m from to)
     (let ((lo (if (null? from) 0 from)) (hi (if (null? to) 65530 to))
           (lines (m get (lit lines))))
       (unless (and (List any? (fn (_ l) (int= (first l) hi)) lines) (not (int< hi lo)))
         (%bx-fail "FC"))
-      (%bx-out m (%bx-dialect m (lit ready)))
-      (%bx-newline m)
-      (%bx-program! m
-        (List filter (fn (_ l) (or (int< (first l) lo) (int< hi (first l)))) lines))
-      (lit loaded))))
+      (List filter (fn (_ l) (or (int< (first l) lo) (int< hi (first l)))) lines))))
 
 ; RENUM NN,MM,INC, as GWMAIN.ASM's RESEQ runs it: the lines from MM on
 ; numbered from NN by INC (nil: 10, 0 and 10).  ?FC for an increment of
@@ -2203,13 +2209,134 @@
     (let ((f (files-open (%bx-program-path m (%bx-eval m e)) (lit input) 0)))
       (when (str? f) (%bx-fail f))
       (guard (x (do (files-close! f) (error x)))
-        (let ((b (files-byte f)))
-          (unless (int< b 0)
-            (when (or (int= b 255) (int= b 254)) (%bx-fail "BM"))
-            (files-back! f b)
-            (%bx-enter-file! m f))))
+        (%bx-merge-from! m f))
       (files-close! f)
       (lit ended))))
+
+; F's lines entered among the program's (OKGETM): ?BM for a binary or
+; protected file
+(def %bx-merge-from!
+  (fn (_ m f)
+    (let ((b (files-byte f)))
+      (unless (int< b 0)
+        (when (or (int= b 255) (int= b 254)) (%bx-fail "BM"))
+        (files-back! f b)
+        (%bx-enter-file! m f)))))
+
+; CHAIN [MERGE] E, LINE, ALL, DELETE RANGE, as FIVEO.ASM runs it.  The
+; file E names is opened, LINE read as FRQINT reads it (0 for none) and
+; RANGE checked as DELETE checks it.  The variables COMMON names are
+; kept, every one with ALL; RANGE's lines are taken out; the program is
+; replaced by the file's (CHNENT), or with MERGE its lines entered among
+; the program's (OKGETM), the files left open.  Then OPTION BASE is put
+; back (TOPTVL), with MERGE the letters' types too, the variables kept
+; put back after the program, DATA read from the start, and the program
+; run from LINE, its start for 0 (CHNRET).
+(def %bx-chain
+  (fn (_ m merge e line all range)
+    (let ((f (files-open (%bx-program-path m (%bx-eval m e)) (lit input) 0)))
+      (when (str? f) (%bx-fail f))
+      (let ((done (fn (_) (files-close! f) (m set! (lit keep-files) #f))))
+        (guard (x (do (done) (error x)))
+          (let ((n (if (null? line) 0 ((%bx-kit m (lit word-bits)) (%bx-number (%bx-eval m line)))))
+                (kept (if (null? range) () (%bx-deleted m (first range) (List second range)))))
+            (let ((vars (%bx-chain-vars m all))
+                  (base (m get (lit base))) (option (m get (lit option))) (deftbl (m get (lit deftbl))))
+              (m set! (lit keep-files) #t)
+              (unless (null? range) (%bx-program! m kept))
+              (if merge (%bx-merge-from! m f)
+                (do (%bx-scratch! m) (%bx-program! m ()) (%bx-read-program! m f)))
+              (m set! (lit base) base)
+              (m set! (lit option) option)
+              (when merge (m set! (lit deftbl) deftbl))
+              (%bx-chain-restore! m vars)
+              (%bx-restore! m)
+              (done)
+              (match
+                ((not (int= n 0)) (%bx-goto m n))
+                ((int< 0 (Vector length (m get (lit prog)))) (%bx-at-line m 0))
+                (#t (lit ended))))))))))
+
+; The sign that gives a variable's key its type
+(def %bx-type-sign
+  (fn (_ type) (match ((int= type 3) "$") ((int= type 2) "%") ((int= type 8) "#") (#t "!"))))
+
+; The name a variable's KEY is spelled with its sign, its type whatever
+; the letters' types become
+(def %bx-key-name
+  (fn (_ key)
+    (let ((n (Str8 length key)))
+      (Str8 append (Str8 sub 0 (int- n 1) key) (%bx-type-sign (int- (str-byte-ref key (int- n 1)) 48))))))
+
+; The keys of the variables and arrays the program's COMMON statements
+; name, as CHAIN scans for them: (SIMPLES . ARRAYS).  A name with parens
+; is an array's, one with none a simple variable's; one that has no entry
+; is passed over.  A string between the parens is ?FC, and an error is
+; given in the COMMON's line.
+(def %bx-commons
+  (fn (_ m)
+    (let ((simples (Dict make)) (arrays (Dict make)) (here (m get (lit line))) (d (m get (lit dialect))))
+      (List for-each
+        (fn (_ l)
+          (m set! (lit line) (first l))
+          (List for-each
+            (fn (_ st)
+              (when (eq? (first st) (lit common))
+                (List for-each
+                  (fn (_ item)
+                    (let ((name (first item)))
+                      (if (List second item)
+                        (do (unless (null? (List third item))
+                              (unless (pair? (%bx-eval m (List third item))) (%bx-fail "FC")))
+                            (when ((m get (lit arrays)) has? (%bx-key m name))
+                              (arrays set! (%bx-key m name) #t)))
+                        (unless (null? (%bx-var-at m name))
+                          (simples set! (%bx-key m name) #t)))))
+                  (basic-parse-common d (List second st)))))
+            (List third l)))
+        (m get (lit lines)))
+      (m set! (lit line) here)
+      (pair simples arrays))))
+
+; The variables CHAIN keeps, every one with ALL, else those COMMON names,
+; in the order they are in memory: (SIMPLES ARRAYS), each simple (NAME
+; VALUE), each array (NAME BOUNDS VALUES), a string's value its text
+(def %bx-chain-vars
+  (fn (_ m all)
+    (let ((common (if all (pair (Dict make) (Dict make)) (%bx-commons m)))
+          (at (m get (lit var-at))) (arrays (m get (lit arrays))))
+      (let ((kept? (fn (_ keys key) (or all (keys has? key))))
+            (value (fn (_ name a)
+                     (if (%bx-string-name? m name) (%bx-text (%bx-string (%bx-string-at m a)))
+                       (%bx-number-at m name a)))))
+        (list
+          (List map (fn (_ key) (let ((name (%bx-key-name key))) (list name (value name (at get key)))))
+            (List sort (fn (_ a b) (int< (at get a) (at get b)))
+              (List filter (fn (_ key) (kept? (first common) key)) (at keys))))
+          (List map
+            (fn (_ key)
+              (let ((name (%bx-key-name key)) (a (arrays get key)))
+                (let ((count (List fold (fn (_ n b) (int* n (int+ b 1))) 1 (first a))))
+                  (list name (first a)
+                        (List map (fn (_ k) (value name (%bx-element-at m name a k))) (List range 0 count))))))
+            (List sort (fn (_ a b) (int< (List second (arrays get a)) (List second (arrays get b))))
+              (List filter (fn (_ key) (kept? (rest common) key)) (arrays keys)))))))))
+
+; The variables %bx-chain-vars kept put back, in the order they were in
+(def %bx-chain-restore!
+  (fn (_ m vars)
+    (let ((put (fn (_ name a v)
+                 (if (%bx-string-name? m name) (%bx-string-to! m a v)
+                   (mem-write! (%bx-mem m) a (%bx-number-bytes m name v))))))
+      (List for-each (fn (_ s) (put (first s) (%bx-var-at! m (first s)) (List second s))) (first vars))
+      (List for-each
+        (fn (_ r)
+          (let ((name (first r)))
+            (let ((a (%bx-array-make m name (List second r))))
+              ((m get (lit arrays)) set! (%bx-key m name) a)
+              (List for-each (fn (_ k) (put name (%bx-element-at m name a k) (List ref k (List third r))))
+                (List range 0 (List length (List third r)))))))
+        (List second vars)))))
 
 (def %bx-cont
   (fn (_ m index)
@@ -2436,6 +2563,10 @@
         ((eq? tag (lit save-file)) (%bx-save-file m (List second st) (List third st)))
         ((eq? tag (lit load-file)) (%bx-load-file m (List second st) (List third st) (List ref 3 st)))
         ((eq? tag (lit merge-file)) (%bx-merge-file m (List second st)))
+        ((eq? tag (lit chain))
+          (%bx-chain m (List second st) (List third st) (List ref 3 st) (List ref 4 st) (List ref 5 st)))
+        ; COMMON is passed over, as DATA is; CHAIN reads it
+        ((eq? tag (lit common)) ())
         ((eq? tag (lit cont)) (%bx-cont m index))
         ; EDIT N, or EDIT . for DOT: N made DOT, then ?US when there is no
         ; line N, else the run ends there and the line is put back to be

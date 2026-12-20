@@ -574,6 +574,58 @@
         (let ((after (%bp-letters d (rest (rest e)) "R")))
           (if (%bp-end? after) (pair (list (list (lit load-file) (first e) #t #t)) after) (%bp-fail)))))))
 
+; CHAIN [MERGE] E [,[LINE] [,ALL] [,DELETE RANGE]] as (chain MERGE E
+; LINE ALL RANGE): LINE a formula or nil, RANGE DELETE's (FROM TO) or
+; nil.  A comma with no LINE goes on to ALL or DELETE, and DELETE follows
+; ALL only after a comma.
+(def %bp-chain
+  (fn (_ d ts)
+    (let ((merge (%bp-kw? ts "MERGE")))
+      (let ((e (basic-parse-expr d (if merge (rest ts) ts))))
+        (let ((out (fn (_ line all range ts) (pair (list (list (lit chain) merge (first e) line all range)) ts)))
+              (deleting (fn (_ ts)
+                          (let ((got (%bp-list d (%bp-expect-kw ts "DELETE"))))
+                            (pair (rest (first (first got))) (rest got))))))
+          (let ((options (fn (_ line ts)
+                           (if (%bp-kw? ts "DELETE")
+                             (let ((r (deleting ts))) (out line #f (first r) (rest r)))
+                             (let ((after (%bp-letters d ts "ALL")))
+                               (if (%bp-end? after) (out line #t () after)
+                                 (let ((r (deleting (%bp-expect-c after ","))))
+                                   (out line #t (first r) (rest r)))))))))
+            (if (%bp-end? (rest e)) (out () #f () (rest e))
+              (let ((ts (%bp-expect-c (rest e) ",")))
+                (if (%bp-c? ts ",") (options () (rest ts))
+                  (let ((line (basic-parse-expr d ts)))
+                    (if (%bp-end? (rest line)) (out (first line) #f () (rest line))
+                      (options (first line) (%bp-expect-c (rest line) ",")))))))))))))
+
+; COMMON's tokens, kept as (common TOKENS) to be read when CHAIN looks
+; for them: run, it is passed over as DATA is
+(def %bp-common
+  (fn (_ ts)
+    (let ((go (fn (self ts acc)
+                (if (%bp-end? ts) (pair (list (list (lit common) (List reverse acc))) ts)
+                  (self (rest ts) (pair (first ts) acc))))))
+      (go ts ()))))
+
+; COMMON's TOKENS read as its items, each (NAME ARRAY DIMS): ARRAY
+; whether parens follow the name, DIMS the formula between them or nil
+(def basic-parse-common
+  (fn (_ d ts)
+    (if (null? ts) ()
+      (let ((go (fn (self ts acc)
+                  (let ((name (%bp-name d ts)))
+                    (let ((item (if (not (%bp-c? (rest name) "(")) (pair (list (first name) #f ()) (rest name))
+                                  (let ((ts (rest (rest name))))
+                                    (if (%bp-c? ts ")") (pair (list (first name) #t ()) (rest ts))
+                                      (let ((dims (basic-parse-expr d ts)))
+                                        (pair (list (first name) #t (first dims)) (%bp-expect-c (rest dims) ")"))))))))
+                      (match
+                        ((null? (rest item)) (List reverse (pair (first item) acc)))
+                        (#t (self (%bp-expect-c (rest item) ",") (pair (first item) acc)))))))))
+        (go ts ())))))
+
 ; SAVE E [,A or ,P]: (save-file E OPT), OPT a, p or nil
 (def %bp-save
   (fn (_ d ts)
@@ -847,6 +899,8 @@
                 ; a program saved to, loaded from or merged from a file
                 ((and (str=? word "SAVE") (d get-or #f (lit files))) (%bp-save d ts))
                 ((and (str=? word "LOAD") (d get-or #f (lit files))) (%bp-load d ts #f))
+                ((and (str=? word "CHAIN") (d get-or #f (lit files))) (%bp-chain d ts))
+                ((and (str=? word "COMMON") (d get-or #f (lit files))) (%bp-common ts))
                 ((and (str=? word "MERGE") (d get-or #f (lit files)))
                   (let ((got (basic-parse-expr d ts)))
                     (pair (list (list (lit merge-file) (first got))) (rest got))))
@@ -984,4 +1038,4 @@
                         (self (rest got) (List append (List reverse (first got)) acc)))))))))
       (go ts ()))))
 
-(provide basic/parse basic-parse-line basic-parse-expr basic-parse-value basic-items)
+(provide basic/parse basic-parse-line basic-parse-expr basic-parse-value basic-items basic-parse-common)
