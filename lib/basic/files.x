@@ -143,6 +143,10 @@
 (def files-col (fn (_ f) (f get (lit col))))
 (def files-col! (fn (_ f col) (f set! (lit col) col)))
 
+; F's line width (F_WID), nil for none, as a file is opened: 255
+(def files-width (fn (_ f) (f get-or () (lit width))))
+(def files-width! (fn (_ f width) (f set! (lit width) width)))
+
 ; TEXT written to F: a random file's into its record, a byte at a time
 ; (DSKSOT)
 (def files-write!
@@ -423,4 +427,4 @@
   files-sector files-open files-mode files-col files-col! files-write! files-byte files-back!
   files-end? files-size files-loc files-length files-block files-block! files-get files-put!
   files-close! files-wild? files-matching files-named files-shown files-file? files-there? files-kill!
-  files-rename! files-write-bytes! files-binary-byte files-record!)
+  files-rename! files-write-bytes! files-binary-byte files-record! files-width files-width!)

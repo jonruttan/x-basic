@@ -155,7 +155,8 @@ way (`lib/basic/gwbasic.x`), run by the same machine with
 - **Files.** Sequential files as GIO86.ASM, GIODSK.ASM and DSKCOM.ASM
   keep them: `OPEN` in both forms for input, output and append, `CLOSE`,
   `PRINT #`, `WRITE #`, `INPUT #`, `LINE INPUT #` and `EOF`. A file has
-  no line width; each line ends in a carriage return and a line feed, and
+  no line width until `WIDTH #N` gives it one; each line ends in a
+  carriage return and a line feed, and
   `CLOSE` writes a Control-Z after the text, where a read ends. A name is
   the host's path from the current directory, as it is typed. `CLEAR`,
   `RUN`, `NEW`, a line entered and `END` close the files.
@@ -177,6 +178,13 @@ way (`lib/basic/gwbasic.x`), run by the same machine with
   writes the program's bytes, or with `,A` its listing; `LOAD` reads
   either, a listing's lines entered as typed. `,R` runs the program with
   the files left open. `MERGE` takes a listing only.
+- **Line widths.** `WIDTH N`, `WIDTH "SCRN:",N` and `WIDTH #F,N` set the
+  screen's or a file's width, 1 to 255, with 255 meaning no width, as
+  GIO86.ASM does. `PRINT` starts an item that won't fit on a new line,
+  and a comma past the last zone starts a new line. The screen also
+  breaks a line that is still too long; a file does not. The checks on
+  which screen widths are allowed are machine code that isn't in the
+  source, so any width in range is taken. `WIDTH LPRINT` isn't here yet.
 - **Chaining programs.** `CHAIN "F",LINE,ALL,DELETE N-M` runs the
   program in `F` from `LINE`, as FIVEO.ASM does. It keeps the variables
   and arrays that `COMMON` names, or every one with `ALL`, along with

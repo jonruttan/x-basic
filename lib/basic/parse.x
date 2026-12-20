@@ -732,6 +732,38 @@
                 (pair (list (list (lit renum) (first nn) (first mm) (if (null? (first inc)) 0 (first inc))))
                       (rest inc))))))))))
 
+; WIDTH #N, W as (width-file N W); WIDTH LPRINT W as (width-lpt W); else
+; WIDTH [X] [, [Y]] as (width X Y BADX BADY), X a screen width or a
+; device's name, Y a height or a device's width, each nil when not given.
+; Each is read as SCNINT reads it: a comma or ) after it is passed over,
+; and anything else is BAD, ?FC once it is read.  The statement ends
+; after Y.
+(def %bp-width
+  (fn (_ d ts)
+    (match
+      ((%bp-c? ts "#")
+        (let ((n (%bp-file-comma d ts)))
+          (let ((w (basic-parse-expr d (rest n))))
+            (pair (list (list (lit width-file) (first n) (first w))) (rest w)))))
+      ((%bp-kw? ts "LPRINT")
+        (let ((w (basic-parse-expr d (rest ts))))
+          (pair (list (list (lit width-lpt) (first w))) (rest w))))
+      (#t
+        (let ((scan (fn (_ ts)
+                      (match
+                        ((%bp-end? ts) (list () #f ts))
+                        ((%bp-c? ts ",") (list () #f (rest ts)))
+                        (#t (let ((e (basic-parse-expr d ts)))
+                              (match
+                                ((%bp-end? (rest e)) (list (first e) #f (rest e)))
+                                ((or (%bp-c? (rest e) ",") (%bp-c? (rest e) ")")) (list (first e) #f (rest (rest e))))
+                                (#t (list (first e) #t (rest e))))))))))
+          (let ((x (scan ts)))
+            (if (List second x) (pair (list (list (lit width) (first x) () #t #f)) ())
+              (let ((y (scan (List third x))))
+                (if (List second y) (pair (list (list (lit width) (first x) (first y) #f #t)) ())
+                  (pair (list (list (lit width) (first x) (first y) #f #f)) (List third y)))))))))))
+
 ; AUTO [N|.][,[INC]] as (auto START INC): START 10 when nothing follows,
 ; the current line for ., else the number LINGET reads, 0 for none; INC
 ; 10 after START alone, nil for the last AUTO's after a bare comma, else
@@ -971,6 +1003,7 @@
                     (#t (%bp-jump d ts (lit run)))))
                 ((str=? word "LIST") (%bp-list d ts))
                 ((str=? word "RENUM") (%bp-renum d ts))
+                ((and (str=? word "WIDTH") (d get-or #f (lit files))) (%bp-width d ts))
                 ((str=? word "AUTO") (%bp-auto d ts))
                 ; DELETE's range, scanned as LIST's is (SCNLIN)
                 ((str=? word "DELETE")
