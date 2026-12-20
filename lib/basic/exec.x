@@ -40,7 +40,7 @@
 (import basic/lex basic-lex basic-fold basic-crunch basic-detokenize)
 (import basic/tape tape-save tape-load)
 (import basic/files
-  files-sector files-open files-mode files-col files-col! files-write! files-byte files-back! files-end?
+  files-sector files-open files-mode files-col files-col! files-width files-width! files-write! files-byte files-back! files-end?
   files-size files-loc files-length files-block files-block! files-get files-put! files-close!
   files-wild? files-matching files-named files-shown files-file? files-there? files-kill! files-rename!
   files-write-bytes! files-binary-byte files-record!)
@@ -94,6 +94,9 @@
       (%bx-width! m (dialect get (lit width))
         (let ((zone (dialect get (lit zone))))
           (int* (int- (int/ (dialect get (lit width)) zone) 1) zone)))
+      ; whether output breaks its lines at the width: the screen's does, a
+      ; file's does not (DSKSOT)
+      (m set! (lit wrap) #t)
       ; memory up to the dialect's top of RAM, as a blank MEMORY SIZE? finds
       (m set! (lit mem) (mem-make (m get (lit layout)) (dialect get (lit txttab)) (dialect get (lit ram-top))))
       (m set! (lit lines) ())
@@ -144,6 +147,14 @@
   (fn (_ m width last-comma)
     (m set! (lit width) width)
     (m set! (lit last-comma) last-comma)))
+
+; The last comma column of a line WIDTH wide, nil for none (PTRWDC): a
+; zone and what is left over short of WIDTH, a byte
+(def %bx-last-comma
+  (fn (_ m width)
+    (unless (null? width)
+      (let ((zone (%bx-dialect m (lit zone))))
+        (int& 255 (int- (int- width (int% width zone)) zone))))))
 
 (def %bx-mem (fn (_ m) (m get (lit mem))))
 
@@ -251,7 +262,7 @@
 (def %bx-out
   (fn (_ m text)
     (let ((width (m get (lit width))) (n (Str8 length text)))
-      (if (or (null? width) (not (int< (int- width (m get (lit col))) n)))
+      (if (or (null? width) (not (m get (lit wrap))) (not (int< (int- width (m get (lit col))) n)))
         (do ((m get (lit out)) text)
             (m set! (lit col) ((m get (lit advance)) (m get (lit col)) text)))
         (let ((room (int- width (m get (lit col)))))
@@ -984,8 +995,8 @@
 (def %bx-print
   (fn (_ m items)
     (List for-each
-      (fn (_ item)
-        (let ((tag (first item)))
+      (fn (_ pr)
+        (let ((item (first pr)) (tag (first (first pr))))
           (match
             ((eq? tag (lit semi)) ())
             ((eq? tag (lit comma))
@@ -997,14 +1008,33 @@
               (%bx-spaces m (int- (%bx-byte m (%bx-eval m (List second item))) (m get (lit col)))))
             ((eq? tag (lit spc)) (%bx-spaces m (%bx-byte m (%bx-eval m (List second item)))))
             ((eq? tag (lit using)) (%bx-using m item))
-            (#t
-              (let ((v (%bx-eval m (List second item))))
-                (if (pair? v) (%bx-out m (Str8 append ((%bx-kit m (lit ->str)) v) " "))
-                  (%bx-out m (%bx-shown (%bx-string v)))))))))
-      items)
+            (#t (%bx-print-value m (%bx-eval m (List second item)) (rest pr))))))
+      (if (null? items) () (List zip items (List append (List map first (rest items)) (list ())))))
     (when (or (null? items)
               (not (List includes? (first (List last items)) (list (lit semi) (lit comma) (lit using)))))
       (%bx-newline m))))
+
+; The value V printed, a number with a blank after it; NEXT is the tag of
+; the item after.  Where the dialect fits each item to its line (GIO86's
+; PRINT), a number before a comma that would end one short of a comma
+; column has no blank (MODCOM), and an item that would pass the line's
+; end, not at its start, begins a new line (LINCHK).
+(def %bx-print-value
+  (fn (_ m v next)
+    (let ((fit ((m get (lit dialect)) get-or #f (lit print-fit)))
+          (width (m get (lit width))) (col (m get (lit col))))
+      (let ((text (if (not (pair? v)) (%bx-shown (%bx-string v))
+                    (let ((s ((%bx-kit m (lit ->str)) v)))
+                      (if (and fit (eq? next (lit comma))
+                               (let ((at (int+ col (Str8 length s))) (last (m get (lit last-comma))))
+                                 (and (or (null? width) (int< at last))
+                                      (int= (int% (int+ at 1) (%bx-dialect m (lit zone))) 0))))
+                        s (Str8 append s " "))))))
+        (when (and fit (not (null? width)) (not (int= col 0))
+                   (let ((at (int+ col (Str8 length text))))
+                     (or (int< 255 at) (not (int< (int- at 1) width)))))
+          (%bx-newline m))
+        (%bx-out m text)))))
 
 ; PRINT USING (BIPRTU's PRINUS): the format string scanned, its fields
 ; given the values in turn and its other bytes printed, again from its
@@ -1515,14 +1545,15 @@
 ; and after an error.
 (def %bx-to-file
   (fn (_ m f thunk)
-    (let ((keys (list (lit out) (lit col) (lit width) (lit last-comma) (lit nulls) (lit eol) (lit advance))))
+    (let ((keys (list (lit out) (lit col) (lit width) (lit last-comma) (lit nulls) (lit eol) (lit advance) (lit wrap))))
       (let ((saved (List map (fn (_ k) (m get k)) keys)))
         (let ((back (fn (_)
                       (files-col! f (m get (lit col)))
                       (List for-each (fn (_ kv) (m set! (first kv) (rest kv))) (List zip keys saved)))))
           (List for-each (fn (_ kv) (m set! (first kv) (rest kv)))
-            (List zip keys (list (fn (_ text) (files-write! f text)) (files-col f) () () 0 "\r\n"
-                                 %bx-file-advance)))
+            (List zip keys (list (fn (_ text) (files-write! f text)) (files-col f)
+                                 (files-width f) (%bx-last-comma m (files-width f)) 0 "\r\n"
+                                 %bx-file-advance #f)))
           (let ((got (guard (e (do (back) (error e))) (thunk))))
             (back)
             got))))))
@@ -1761,6 +1792,49 @@
                 (let ((trap (m get-or () (lit on-error))))
                   (unless (null? trap) (m set! (lit on-error) (to get-or trap trap))))
                 (lit ended)))))))))
+
+; A width W as GETWDT reads one: 1 to 255, ?FC else
+(def %bx-width-of
+  (fn (_ m w)
+    (let ((n (%bx-byte m (%bx-eval m w)))) (if (int= n 0) (%bx-fail "FC") n))))
+
+; The screen's width set to N, 255 a line with no end, its last comma
+; column with it (SCNSWI)
+(def %bx-screen-width!
+  (fn (_ m n)
+    (let ((w (if (int= n 255) () n))) (%bx-width! m w (%bx-last-comma m w)))))
+
+; WIDTH X, Y, as GIO86.ASM's WIDTHS runs it.  A string X names a device,
+; its width Y after a comma (PARDEV, GETWDT): SCRN: is the screen, and
+; any other name ?NM, as a disk's is (ERIFN0).  Else X is the screen's
+; width and Y its height (GWWID), each the current one when not given;
+; BADX and BADY are a parameter that ended other than at a comma (SCNINT).
+(def %bx-width
+  (fn (_ m x y badx bady)
+    (let ((v (if (null? x) () (%bx-eval m x))))
+      (if (and (not (null? v)) (not (pair? v)))
+        (do (when (or badx (null? y)) (%bx-fail "SN"))
+            (let ((n (%bx-width-of m y)) (name (bytes->str (List map (fn (_ b) (if (and (int< 96 b) (int< b 123)) (int- b 32) b)) (%bx-string v)))))
+              (match
+                ((str=? name "SCRN:") (do (%bx-screen-width! m n) ()))
+                ((str=? name "LPT1:") (%bx-todo "WIDTH LPRINT"))
+                (#t (%bx-fail "NM")))))
+        (let ((n (if (null? v) (m get (lit width)) (%bx-byte m v))))
+          (when badx (%bx-fail "FC"))
+          (unless (null? y) (%bx-byte m (%bx-eval m y)))
+          (when bady (%bx-fail "FC"))
+          (when (and (not (null? n)) (int= n 0)) (%bx-fail "FC"))
+          (unless (null? n) (%bx-screen-width! m n))
+          ())))))
+
+; WIDTH #N, W: file N's line width (F_WID), 255 a line with no end; ?BM
+; when it is not open
+(def %bx-width-file
+  (fn (_ m e w)
+    (let ((f (%bx-open-file! m (%bx-file-number m e))))
+      (let ((n (%bx-width-of m w)))
+        (files-width! f (if (int= n 255) () n))
+        ()))))
 
 ; AUTO START,INC, as GWMAIN.ASM's AUTO sets it up: START the line MAIN
 ; numbers next (dot: the current line), INC the step (nil: the last
@@ -2563,6 +2637,9 @@
         ((eq? tag (lit save-file)) (%bx-save-file m (List second st) (List third st)))
         ((eq? tag (lit load-file)) (%bx-load-file m (List second st) (List third st) (List ref 3 st)))
         ((eq? tag (lit merge-file)) (%bx-merge-file m (List second st)))
+        ((eq? tag (lit width)) (%bx-width m (List second st) (List third st) (List ref 3 st) (List ref 4 st)))
+        ((eq? tag (lit width-file)) (%bx-width-file m (List second st) (List third st)))
+        ((eq? tag (lit width-lpt)) (do (%bx-width-of m (List second st)) (%bx-todo "WIDTH LPRINT")))
         ((eq? tag (lit chain))
           (%bx-chain m (List second st) (List third st) (List ref 3 st) (List ref 4 st) (List ref 5 st)))
         ; COMMON is passed over, as DATA is; CHAIN reads it

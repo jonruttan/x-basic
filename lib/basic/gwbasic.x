@@ -561,6 +561,8 @@
       (lit ready) "Ok"
       (lit zone) 14
       (lit width) 80
+      ; PRINT fits each item to the line (GIO86.ASM: MODCOM, LINCHK)
+      (lit print-fit) #t
       (lit array-size) 11
       (lit fold-case) #t
       (lit error-text) (fn (_ code) (%gw-error-texts get-or "Unprintable error" (%gw-error-number code)))
