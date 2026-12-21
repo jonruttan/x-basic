@@ -198,7 +198,7 @@
         (pair "STRING$" (list 2)) (pair "INSTR" (list 2 3))
         (pair "MKI$" (list 1)) (pair "MKS$" (list 1)) (pair "MKD$" (list 1))
         (pair "CVI" (list 1)) (pair "CVS" (list 1)) (pair "CVD" (list 1))
-        (pair "EOF" (list 1)) (pair "LOC" (list 1)) (pair "LOF" (list 1))))
+        (pair "EOF" (list 1)) (pair "LOC" (list 1)) (pair "LOF" (list 1)) (pair "LPOS" (list 1))))
 
 (def %bp-primary
   (fn (_ d ts)
@@ -943,6 +943,13 @@
                   (let ((file (if (%bp-file? d ts) (%bp-file-comma d ts) (pair () ts))))
                     (let ((got (%bp-print-items d (rest file))))
                       (pair (list (list (lit print) (first got) (first file))) (rest got)))))
+                ; LPRINT as (lprint ITEMS), LLIST's range as LIST's
+                ((and (str=? word "LPRINT") (d get-or #f (lit files)))
+                  (let ((got (%bp-print-items d ts)))
+                    (pair (list (list (lit lprint) (first got))) (rest got))))
+                ((and (str=? word "LLIST") (d get-or #f (lit files)))
+                  (let ((got (%bp-list d ts)))
+                    (pair (list (pair (lit llist) (rest (first (first got))))) (rest got))))
                 ((str=? word "LET") (%bp-assign d ts))
                 ((str=? word "GOTO") (%bp-jump d ts (lit goto)))
                 ((str=? word "GOSUB") (%bp-jump d ts (lit gosub)))

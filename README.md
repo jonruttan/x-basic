@@ -184,7 +184,13 @@ way (`lib/basic/gwbasic.x`), run by the same machine with
   and a comma past the last zone starts a new line. The screen also
   breaks a line that is still too long; a file does not. The checks on
   which screen widths are allowed are machine code that isn't in the
-  source, so any width in range is taken. `WIDTH LPRINT` isn't here yet.
+  source, so any width in range is taken.
+- **The printer.** `LPRINT`, `LPRINT USING`, `LLIST`, `LPOS` and `WIDTH
+  LPRINT`, as GIO86.ASM and GIOLPT.ASM run them. GW-BASIC hands the
+  printer's bytes to machine code that isn't in the source, so here they
+  are added to the host file `LPT1` in the current directory. The printer
+  is 80 wide, and each carriage return is followed by a line feed. An end
+  or a stop finishes the printer's line.
 - **Chaining programs.** `CHAIN "F",LINE,ALL,DELETE N-M` runs the
   program in `F` from `LINE`, as FIVEO.ASM does. It keeps the variables
   and arrays that `COMMON` names, or every one with `ALL`, along with
