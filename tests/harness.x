@@ -24,6 +24,7 @@
   m86-read m86->str m86-add m86-sub m86-mul m86-div m86-idiv m86-mod m86->bytes m86->single m86->double
   m86-cint m86-floor m86-neg)
 (import basic/exec basic-machine basic-boot basic-type basic-auto-break!)
+(import basic/crt crt-rows crt-line-bytes)
 (import basic/cli basic-cli basic-fold-case-setting)
 (import basic/term basic-term-out basic-term-zeros)
 
@@ -128,6 +129,25 @@
 ; is read.  EDIT, when given, is the machine's edit.  The lines after one
 ; that ends the session (SYSTEM) are not typed.  A line that is
 ; %basic-ctrl-c is not shown: the machine's break is called.
+; TEXT with each escape byte shown as <ESC>
+(def %basic-escapes-shown
+  (fn (_ text)
+    (Str8 join "" (List map (fn (_ i) (let ((b (str-byte-ref text i))) (if (int= b 27) "<ESC>" (bytes->str (list b)))))
+                    (List range 0 (str-byte-len text))))))
+
+; The machine the last text was typed into
+(def %basic-last (Dict make))
+
+; The last machine's screen, a line each, its blanks at the end cut, the
+; blank lines at the bottom left out, and a | after each line
+(def %gw-screen-shown
+  (fn (_)
+    (let ((crt ((%basic-last get (lit machine)) get (lit crt))))
+      (let ((lines (List map (fn (_ r) (bytes->str (List reverse (List drop-while (fn (_ b) (int= b 32)) (List reverse (crt-line-bytes crt r))))))
+                     (List range 0 (crt-rows crt)))))
+        (let ((kept (List reverse (List drop-while (fn (_ l) (int= (Str8 length l) 0)) (List reverse lines)))))
+          (basic-term-out (Str8 join "" (List map (fn (_ l) (Str8 append l "|\n")) kept))))))))
+
 (def %basic-typed-boot
   (fn (_ dialect boot fold text replies keys . edit)
     (let ((left (Dict make)))
@@ -146,6 +166,8 @@
                            (basic-term-out (bytes->str (list (first k))))
                            (first k)))))))
         (let ((m (basic-machine dialect basic-term-out basic-term-zeros in key)))
+          (%basic-last set! (lit machine) m)
+          (m set! (lit term) (fn (_ text) (basic-term-out (%basic-escapes-shown text))))
           (m set! (lit fold-case) fold)
           (m set! (lit tape) (%basic-tape))
           (m set! (lit file-prefix) (%gw-file-prefix))

@@ -185,6 +185,13 @@ way (`lib/basic/gwbasic.x`), run by the same machine with
   breaks a line that is still too long; a file does not. The checks on
   which screen widths are allowed are machine code that isn't in the
   source, so any width in range is taken.
+- **The text screen.** `CLS`, `LOCATE`, `CSRLIN`, `POS` and
+  `SCREEN(Y,X)`. GW-BASIC's screen driver is machine code that isn't in
+  the source, so x-basic keeps the screen itself: 25 lines of 80
+  characters, with everything written or typed going into its cells as
+  the terminal shows it. `CLS` and `LOCATE` send the terminal the escapes
+  that clear it and move its cursor. The function key line is off, and
+  the cursor's look (`LOCATE`'s last three numbers) has no effect.
 - **The printer.** `LPRINT`, `LPRINT USING`, `LLIST`, `LPOS` and `WIDTH
   LPRINT`, as GIO86.ASM and GIOLPT.ASM run them. GW-BASIC hands the
   printer's bytes to machine code that isn't in the source, so here they

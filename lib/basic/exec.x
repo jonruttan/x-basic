@@ -45,6 +45,7 @@
   files-wild? files-matching files-named files-shown files-file? files-there? files-kill! files-rename!
   files-write-bytes! files-binary-byte files-record!)
 (import basic/cpu cpu-make cpu-call!)
+(import basic/crt crt-make crt-clear! crt-locate! crt-rows crt-cols crt-row crt-col crt-at crt-write!)
 (import basic/parse basic-parse-line basic-parse-value basic-items basic-parse-common)
 (import basic/mem
   mem-peek mem-poke! mem-word mem-word! mem-write! mem-read mem-make mem-at mem-clear! mem-string!
@@ -71,7 +72,14 @@
       (m set! (lit dialect) dialect)
       (m set! (lit numbers) (dialect get (lit numbers)))
       (m set! (lit layout) (dialect get (lit layout)))
-      (m set! (lit out) out)
+      ; the terminal, and for a dialect with a screen its cells, which
+      ; what is written to the screen goes to as well
+      (m set! (lit term) out)
+      (let ((crt (if (dialect get-or #f (lit screen))
+                   (crt-make (dialect get (lit screen-rows)) (dialect get (lit width)))
+                   ())))
+        (m set! (lit crt) crt)
+        (m set! (lit out) (if (null? crt) out (fn (_ text) (crt-write! crt text) (out text)))))
       (m set! (lit zeros) zeros)
       (m set! (lit in) in)
       (m set! (lit key) key)
@@ -819,7 +827,9 @@
                 (n (if (null? (rest (rest args))) 255 (%bx-byte m (List third args)))))
             (when (int= i 0) (%bx-fail "FC"))
             (%bx-text (List sub (int- i 1) n s))))
-        ((str=? word "POS") (%bx-int m (m get (lit col))))
+        ((str=? word "POS") (if (null? (m get (lit crt))) (%bx-int m (m get (lit col))) (%bx-pos m)))
+        ((str=? word "CSRLIN") (%bx-csrlin m))
+        ((str=? word "SCREEN") (%bx-screen-at m args))
         ((str=? word "LPOS") (do (%bx-byte m a) (%bx-int m (int+ ((m get (lit printer)) get (lit col)) 1))))
         ((str=? word "EOF") (%bx-eof m a))
         ((str=? word "LOC") (%bx-loc m a))
@@ -1219,11 +1229,21 @@
             (%bx-set! m target v))))
       targets)))
 
+; LINE, a line typed, as the terminal showed it with its newline: written
+; to the screen's cells too, the terminal having shown it already
+(def %bx-echoed
+  (fn (_ m line)
+    (let ((crt (m get (lit crt))))
+      (unless (or (null? crt) (null? line))
+        (crt-write! crt line)
+        (crt-write! crt "\n")))
+    line))
+
 ; A line typed in answer, which the terminal shows with its newline
 (def %bx-reply
   (fn (_ m prompt)
     (%bx-out m prompt)
-    (let ((line ((m get (lit in)))))
+    (let ((line (%bx-echoed m ((m get (lit in))))))
       (%bx-nulls m)
       line)))
 
@@ -1613,6 +1633,94 @@
 ; The printer's width set to N, 255 a line with no end (LPTSWD)
 (def %bx-printer-width!
   (fn (_ m n) ((m get (lit printer)) set! (lit width) (if (int= n 255) () n))))
+
+; --- the screen -----------------------------------------------------------
+
+; LINLEN, the screen's line width as WIDTH sets it, no more than its cells
+(def %bx-linlen
+  (fn (_ m)
+    (let ((w (m get (lit width))) (cols (crt-cols (m get (lit crt)))))
+      (if (or (null? w) (int< cols w)) cols w))))
+
+; The escape that puts the terminal's cursor at ROW and COL, each from 0
+(def %bx-cup
+  (fn (_ row col)
+    (Str8 append "\x1b[" (%bx-decimal (int+ row 1)) ";" (%bx-decimal (int+ col 1)) "H")))
+
+; N's digits
+(def %bx-decimal
+  (fn (self n)
+    (let ((d (bytes->str (list (int+ 48 (int% n 10))))))
+      (if (int< n 10) d (Str8 append (self (int/ n 10)) d)))))
+
+; The screen's cursor at ROW and COL, the terminal's with it
+(def %bx-cursor!
+  (fn (_ m row col)
+    (crt-locate! (m get (lit crt)) row col)
+    (m set! (lit col) col)
+    ((m get (lit term)) (%bx-cup row col))))
+
+; Parameter I of PARAMS, a byte (GETBYT), nil when not given; ?FC when it
+; is the one BAD names as ending badly (SCNINT)
+(def %bx-scnint
+  (fn (_ m params bad i)
+    (let ((e (List ref i params)))
+      (let ((n (if (null? e) () (%bx-byte m (%bx-eval m e)))))
+        (when (and (not (null? bad)) (int= bad i)) (%bx-fail "FC"))
+        n))))
+
+; CLS [N]: every cell blank and the cursor at the top left, the terminal
+; cleared (CLRSCN).  N is read and has no effect here.
+(def %bx-cls
+  (fn (_ m params bad)
+    (%bx-scnint m params bad 0)
+    (crt-clear! (m get (lit crt)))
+    (m set! (lit col) 0)
+    ((m get (lit term)) "\x1b[2J\x1b[H")
+    ()))
+
+; CSRLIN, the line the next character goes on, from 1 (GTLINE): the next
+; line when the cursor is past the line's end, unless that scrolls
+(def %bx-csrlin
+  (fn (_ m)
+    (let ((crt (m get (lit crt))))
+      (let ((row (int+ (crt-row crt) 1)))
+        (%bx-int m
+          (if (and (not (int< (crt-col crt) (%bx-linlen m))) (int< row (crt-rows crt))) (int+ row 1) row))))))
+
+; POS, the column the next character goes in, from 1: 1 when the cursor
+; is past the line's end (GIOSCN.ASM's POS)
+(def %bx-pos
+  (fn (_ m)
+    (let ((col (crt-col (m get (lit crt)))))
+      (%bx-int m (if (int< col (%bx-linlen m)) (int+ col 1) 1)))))
+
+; LOCATE Y, X, CURSOR, START, STOP: the cursor at line Y and column X, each
+; from 1 and the current one when not given, ?FC past the screen (GWSTS.ASM's
+; LOCATE).  The cursor's look, CURSOR, START and STOP, is the OEM's CSRATR:
+; each is read and has no effect here.
+(def %bx-locate
+  (fn (_ m params bad)
+    (let ((crt (m get (lit crt))))
+      (let ((y (let ((y (%bx-scnint m params bad 0))) (if (null? y) (int+ (crt-row crt) 1) y))))
+        (when (or (int= y 0) (int< (crt-rows crt) y)) (%bx-fail "FC"))
+        (let ((x (let ((x (%bx-scnint m params bad 1))) (if (null? x) (int+ (crt-col crt) 1) x))))
+          (when (or (int= x 0) (int< (%bx-linlen m) x)) (%bx-fail "FC"))
+          (List for-each (fn (_ i) (%bx-scnint m params bad i)) (list 2 3 4))
+          (%bx-cursor! m (int- y 1) (int- x 1))
+          ())))))
+
+; SCREEN(Y, X [, Z]): the character at line Y and column X, each from 1,
+; ?FC past the screen; with Z not 0 its attribute, 7 with no COLOR here
+; (SCRENF)
+(def %bx-screen-at
+  (fn (_ m args)
+    (let ((crt (m get (lit crt))) (y (%bx-byte m (first args))) (x (%bx-byte m (List second args))))
+      (when (or (int= y 0) (int< (crt-rows crt) y)) (%bx-fail "FC"))
+      (when (or (int= x 0) (int< (%bx-linlen m) x)) (%bx-fail "FC"))
+      (if (and (not (null? (rest (rest args)))) (not (int= (%bx-byte m (List third args)) 0)))
+        (%bx-int m 7)
+        (%bx-int m (crt-at crt (int- y 1) (int- x 1)))))))
 
 ; The printer's line ended when it is not at its start (FINLPT), as a
 ; program or a line typed ends
@@ -2110,6 +2218,8 @@
       ((eq? tag (lit read)) (%bx-read m (List second st)))
       ((eq? tag (lit restore)) (%bx-restore! m))
       ((eq? tag (lit list)) (%bx-list m (List second st) (List third st)))
+      ((eq? tag (lit cls)) (%bx-cls m (List second st) (List third st)))
+      ((eq? tag (lit locate)) (%bx-locate m (List second st) (List third st)))
       ((eq? tag (lit llist)) (%bx-to-printer m (fn (_) (%bx-list m (List second st) (List third st)))))
       ((eq? tag (lit clear)) (%bx-clear! m))
       ((eq? tag (lit def)) (%bx-def m st))
@@ -3082,7 +3192,7 @@
                 (let ((prompt (basic-boot-prompt m)))
                   (unless (null? prompt)
                     (%bx-out m prompt)
-                    (basic-boot-answer! m ((m get (lit in))))
+                    (basic-boot-answer! m (%bx-echoed m ((m get (lit in)))))
                     (self))))))
       (go))))
 
@@ -3106,6 +3216,7 @@
 ; types the next line after it.
 (def basic-type
   (fn (_ m text)
+    (%bx-echoed m text)
     (let ((go (fn (self text)
                 (let ((shown (m get-or () (lit auto-shown))))
                   (m set! (lit auto-shown) ())
