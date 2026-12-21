@@ -198,7 +198,7 @@
         (pair "STRING$" (list 2)) (pair "INSTR" (list 2 3))
         (pair "MKI$" (list 1)) (pair "MKS$" (list 1)) (pair "MKD$" (list 1))
         (pair "CVI" (list 1)) (pair "CVS" (list 1)) (pair "CVD" (list 1))
-        (pair "EOF" (list 1)) (pair "LOC" (list 1)) (pair "LOF" (list 1)) (pair "LPOS" (list 1))))
+        (pair "EOF" (list 1)) (pair "LOC" (list 1)) (pair "LOF" (list 1)) (pair "LPOS" (list 1)) (pair "SCREEN" (list 2 3))))
 
 (def %bp-primary
   (fn (_ d ts)
@@ -732,6 +732,39 @@
                 (pair (list (list (lit renum) (first nn) (first mm) (if (null? (first inc)) 0 (first inc))))
                       (rest inc))))))))))
 
+; Up to N parameters read as SCNINT reads them: (PARAMS BAD TS), PARAMS
+; N formulas, each nil when not given.  A parameter is missing at the
+; end or at a comma, and a comma or ) after one is passed over.  BAD is
+; the index of the one that ends at anything else, which is ?FC once it
+; is read, nil when none does, and TS what follows, nil after BAD.
+(def %bp-scnints
+  (fn (_ d ts n)
+    (let ((go (fn (self ts i acc)
+                (if (int= i n) (list (List reverse acc) () ts)
+                  (match
+                    ((%bp-end? ts) (self ts (int+ i 1) (pair () acc)))
+                    ((%bp-c? ts ",") (self (rest ts) (int+ i 1) (pair () acc)))
+                    (#t
+                      (let ((e (basic-parse-expr d ts)))
+                        (match
+                          ((%bp-end? (rest e)) (self (rest e) (int+ i 1) (pair (first e) acc)))
+                          ((or (%bp-c? (rest e) ",") (%bp-c? (rest e) ")"))
+                            (self (rest (rest e)) (int+ i 1) (pair (first e) acc)))
+                          (#t (list (List append (List reverse (pair (first e) acc))
+                                                 (List map (fn (_ x) ()) (List range (int+ i 1) n)))
+                                    i ()))))))))))
+      (go ts 0 ()))))
+
+; Whether BAD, a parameter's index or nil, is I
+(def %bp-bad? (fn (_ bad i) (and (not (null? bad)) (int= bad i))))
+
+; CLS [N] as (cls N BAD); LOCATE [Y] [,[X] [,[CURSOR] [,[START] [,[STOP]]]]]
+; as (locate PARAMS BAD), each read as SCNINT reads it
+(def %bp-scnint-statement
+  (fn (_ d ts tag n)
+    (let ((got (%bp-scnints d ts n)))
+      (pair (list (list tag (first got) (List second got))) (List third got)))))
+
 ; WIDTH #N, W as (width-file N W); WIDTH LPRINT W as (width-lpt W); else
 ; WIDTH [X] [, [Y]] as (width X Y BADX BADY), X a screen width or a
 ; device's name, Y a height or a device's width, each nil when not given.
@@ -749,20 +782,10 @@
         (let ((w (basic-parse-expr d (rest ts))))
           (pair (list (list (lit width-lpt) (first w))) (rest w))))
       (#t
-        (let ((scan (fn (_ ts)
-                      (match
-                        ((%bp-end? ts) (list () #f ts))
-                        ((%bp-c? ts ",") (list () #f (rest ts)))
-                        (#t (let ((e (basic-parse-expr d ts)))
-                              (match
-                                ((%bp-end? (rest e)) (list (first e) #f (rest e)))
-                                ((or (%bp-c? (rest e) ",") (%bp-c? (rest e) ")")) (list (first e) #f (rest (rest e))))
-                                (#t (list (first e) #t (rest e))))))))))
-          (let ((x (scan ts)))
-            (if (List second x) (pair (list (list (lit width) (first x) () #t #f)) ())
-              (let ((y (scan (List third x))))
-                (if (List second y) (pair (list (list (lit width) (first x) (first y) #f #t)) ())
-                  (pair (list (list (lit width) (first x) (first y) #f #f)) (List third y)))))))))))
+        (let ((got (%bp-scnints d ts 2)))
+          (let ((xy (first got)) (bad (List second got)))
+            (pair (list (list (lit width) (first xy) (List second xy) (%bp-bad? bad 0) (%bp-bad? bad 1)))
+                  (List third got))))))))
 
 ; AUTO [N|.][,[INC]] as (auto START INC): START 10 when nothing follows,
 ; the current line for ., else the number LINGET reads, 0 for none; INC
@@ -1008,6 +1031,8 @@
                     ((%bp-end? ts) (pair (list (list (lit run) ())) ts))
                     ((and (d get-or #f (lit files)) (null? (first (%bp-digits ts)))) (%bp-load d ts #t))
                     (#t (%bp-jump d ts (lit run)))))
+                ((and (str=? word "CLS") (d get-or #f (lit screen))) (%bp-scnint-statement d ts (lit cls) 1))
+                ((and (str=? word "LOCATE") (d get-or #f (lit screen))) (%bp-scnint-statement d ts (lit locate) 5))
                 ((str=? word "LIST") (%bp-list d ts))
                 ((str=? word "RENUM") (%bp-renum d ts))
                 ((and (str=? word "WIDTH") (d get-or #f (lit files))) (%bp-width d ts))

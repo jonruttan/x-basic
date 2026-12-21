@@ -522,7 +522,7 @@
       ; a block of PRMSIZ bytes (GWDATA.ASM), not in the variables
       (lit fn-block) 100
       ; RND with no argument is RND(1); ERR and ERL take none
-      (lit bare-calls) (list "RND" "ERR" "ERL")
+      (lit bare-calls) (list "RND" "ERR" "ERL" "CSRLIN")
       ; CRUNCH puts a colon before ELSE and a + after WHILE, stores a number
       ; as a constant, and one after a word of LINRES as a line number
       (lit colon-before) (list "ELSE")
@@ -563,6 +563,10 @@
       (lit width) 80
       ; PRINT fits each item to the line (GIO86.ASM: MODCOM, LINCHK)
       (lit print-fit) #t
+      ; a text screen of 25 lines, its cells kept (basic/crt), the
+      ; function key line off
+      (lit screen) #t
+      (lit screen-rows) 25
       (lit array-size) 11
       (lit fold-case) #t
       (lit error-text) (fn (_ code) (%gw-error-texts get-or "Unprintable error" (%gw-error-number code)))
