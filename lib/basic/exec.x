@@ -87,6 +87,8 @@
       ; the path from FILE-PREFIX
       (m set! (lit files) (Dict make))
       (m set! (lit file-prefix) "")
+      ; the printer, LPT1
+      (m set! (lit printer) (%bx-printer))
       ; whether a typed line is upper-cased outside its strings, REM and DATA
       (m set! (lit fold-case) (dialect get-or #t (lit fold-case)))
       ; the line's width and the column past which a comma starts a new
@@ -818,6 +820,7 @@
             (when (int= i 0) (%bx-fail "FC"))
             (%bx-text (List sub (int- i 1) n s))))
         ((str=? word "POS") (%bx-int m (m get (lit col))))
+        ((str=? word "LPOS") (do (%bx-byte m a) (%bx-int m (int+ ((m get (lit printer)) get (lit col)) 1))))
         ((str=? word "EOF") (%bx-eof m a))
         ((str=? word "LOC") (%bx-loc m a))
         ((str=? word "LOF") (%bx-lof m a))
@@ -1539,24 +1542,84 @@
       (fn (_ c b) (match ((int= b 13) 0) ((int< b 32) c) (#t (int& (int+ c 1) 255))))
       col (%bx-bytes text))))
 
-; THUNK's output written to file F: its column the file's, its line with no
-; end (DSKGWD's 255), each new line a carriage return and a line feed
-; (CRDO) with no NULL bytes after it.  The screen's are put back after,
-; and after an error.
-(def %bx-to-file
-  (fn (_ m f thunk)
+; THUNK's output sent to OUT, a device's, from column COL on lines WIDTH
+; wide, broken at the width when WRAP: each new line a carriage return
+; and a line feed (CRDO) with no NULL bytes after it.  DONE is given the
+; column it ends at, and the screen's are put back after, and after an
+; error.
+(def %bx-output-through
+  (fn (_ m out col width wrap done thunk)
     (let ((keys (list (lit out) (lit col) (lit width) (lit last-comma) (lit nulls) (lit eol) (lit advance) (lit wrap))))
       (let ((saved (List map (fn (_ k) (m get k)) keys)))
         (let ((back (fn (_)
-                      (files-col! f (m get (lit col)))
+                      (done (m get (lit col)))
                       (List for-each (fn (_ kv) (m set! (first kv) (rest kv))) (List zip keys saved)))))
           (List for-each (fn (_ kv) (m set! (first kv) (rest kv)))
-            (List zip keys (list (fn (_ text) (files-write! f text)) (files-col f)
-                                 (files-width f) (%bx-last-comma m (files-width f)) 0 "\r\n"
-                                 %bx-file-advance #f)))
+            (List zip keys (list out col width (%bx-last-comma m width) 0 "\r\n" %bx-file-advance wrap)))
           (let ((got (guard (e (do (back) (error e))) (thunk))))
             (back)
             got))))))
+
+; THUNK's output written to file F, at its column and width, its lines
+; not broken (DSKSOT)
+(def %bx-to-file
+  (fn (_ m f thunk)
+    (%bx-output-through m (fn (_ text) (files-write! f text)) (files-col f) (files-width f) #f
+      (fn (_ col) (files-col! f col)) thunk)))
+
+; The printer, LPT1, as LPTINI sets it up (LP1DCB): its column, its
+; width, and whether the last byte sent it was a carriage return
+(def %bx-printer
+  (fn (_)
+    (let ((p (Dict make)))
+      (p set! (lit col) 0)
+      (p set! (lit width) 80)
+      (p set! (lit cr) #f)
+      p)))
+
+; The host file the printer's bytes are added to: LPT1 from FILE-PREFIX
+(def %bx-printer-path (fn (_ m) (Str8 append (m get (lit file-prefix)) "LPT1")))
+
+; TEXT's bytes as printer P is sent them (LPOUT1): a line feed after each
+; carriage return, and a line feed that follows one passed over
+(def %bx-printer-bytes
+  (fn (_ p text)
+    (List reverse
+      (List fold
+        (fn (_ acc b)
+          (let ((cr (p get (lit cr))))
+            (p set! (lit cr) (int= b 13))
+            (match
+              ((int= b 13) (pair 10 (pair 13 acc)))
+              ((and (int= b 10) cr) acc)
+              (#t (pair b acc)))))
+        () (%bx-bytes text)))))
+
+; THUNK's output sent to the printer (LPTSOT): at its column and width,
+; its lines broken at the width (CRIFEL), its bytes added to the host
+; file.  ?Device Unavailable when that cannot be written (LPERRT).
+(def %bx-to-printer
+  (fn (_ m thunk)
+    (let ((p (m get (lit printer))) (fd (File open (%bx-printer-path m) (list 'wronly 'creat 'append))))
+      (when (int< fd 0) (%bx-fail "68"))
+      (let ((got (guard (e (do (File close fd) (error e)))
+                   (%bx-output-through m
+                     (fn (_ text)
+                       (let ((s (bytes->str (%bx-printer-bytes p text)))) (File write fd s (str-byte-len s))))
+                     (p get (lit col)) (p get (lit width)) #t (fn (_ col) (p set! (lit col) col)) thunk))))
+        (File close fd)
+        got))))
+
+; The printer's width set to N, 255 a line with no end (LPTSWD)
+(def %bx-printer-width!
+  (fn (_ m n) ((m get (lit printer)) set! (lit width) (if (int= n 255) () n))))
+
+; The printer's line ended when it is not at its start (FINLPT), as a
+; program or a line typed ends
+(def %bx-printer-end!
+  (fn (_ m)
+    (unless (int= ((m get (lit printer)) get (lit col)) 0)
+      (%bx-to-printer m (fn (_) (%bx-newline m))))))
 
 ; THUNK's output to the file formula E numbers, or to the screen when E is
 ; nil
@@ -1817,7 +1880,7 @@
             (let ((n (%bx-width-of m y)) (name (bytes->str (List map (fn (_ b) (if (and (int< 96 b) (int< b 123)) (int- b 32) b)) (%bx-string v)))))
               (match
                 ((str=? name "SCRN:") (do (%bx-screen-width! m n) ()))
-                ((str=? name "LPT1:") (%bx-todo "WIDTH LPRINT"))
+                ((str=? name "LPT1:") (do (%bx-printer-width! m n) ()))
                 (#t (%bx-fail "NM")))))
         (let ((n (if (null? v) (m get (lit width)) (%bx-byte m v))))
           (when badx (%bx-fail "FC"))
@@ -2027,6 +2090,7 @@
   (fn (_ m st tag)
     (match
       ((eq? tag (lit print)) (%bx-output-to m (List third st) (fn (_) (%bx-print m (List second st)))))
+      ((eq? tag (lit lprint)) (%bx-to-printer m (fn (_) (%bx-print m (List second st)))))
       ((eq? tag (lit open)) (%bx-open m (List second st) (List third st) (List ref 3 st) (List ref 4 st)))
       ((eq? tag (lit close)) (%bx-close m (List second st)))
       ((eq? tag (lit kill)) (%bx-kill m (List second st)))
@@ -2046,6 +2110,7 @@
       ((eq? tag (lit read)) (%bx-read m (List second st)))
       ((eq? tag (lit restore)) (%bx-restore! m))
       ((eq? tag (lit list)) (%bx-list m (List second st) (List third st)))
+      ((eq? tag (lit llist)) (%bx-to-printer m (fn (_) (%bx-list m (List second st) (List third st)))))
       ((eq? tag (lit clear)) (%bx-clear! m))
       ((eq? tag (lit def)) (%bx-def m st))
       ((eq? tag (lit null)) (%bx-null m (List second st)))
@@ -2639,7 +2704,7 @@
         ((eq? tag (lit merge-file)) (%bx-merge-file m (List second st)))
         ((eq? tag (lit width)) (%bx-width m (List second st) (List third st) (List ref 3 st) (List ref 4 st)))
         ((eq? tag (lit width-file)) (%bx-width-file m (List second st) (List third st)))
-        ((eq? tag (lit width-lpt)) (do (%bx-width-of m (List second st)) (%bx-todo "WIDTH LPRINT")))
+        ((eq? tag (lit width-lpt)) (do (%bx-printer-width! m (%bx-width-of m (List second st))) ()))
         ((eq? tag (lit chain))
           (%bx-chain m (List second st) (List third st) (List ref 3 st) (List ref 4 st) (List ref 5 st)))
         ; COMMON is passed over, as DATA is; CHAIN reads it
@@ -2813,7 +2878,12 @@
     (%bx-crunch-told m (basic-crunch (m get (lit dialect)) text))
     (m set! (lit direct) (basic-parse-line (m get (lit dialect)) (basic-lex (m get (lit dialect)) text)))
     (m set! (lit line) ())
-    (let ((r (%bx-guarded (fn (_) (%bx-run m (pair -1 (m get (lit direct)))))))
+    ; an end or a stop ends the printer's line first (ENDCON)
+    (let ((r (%bx-guarded
+               (fn (_)
+                 (let ((r (%bx-run m (pair -1 (m get (lit direct))))))
+                   (when (or (eq? r (lit stop)) (eq? r (lit end))) (%bx-printer-end! m))
+                   r))))
           (n ()))
       (match
         ((eq? r (lit stop))

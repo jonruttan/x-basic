@@ -3,8 +3,9 @@
 WIDTH sets a line's width, as GIO86.ASM's WIDTHS runs it.  WIDTH X [,Y]
 sets the screen's width, X the current one when not given (GWWID); each
 is read as SCNINT reads it, and one that ends other than at a comma is
-an Illegal function call.  WIDTH "SCRN:",W is the screen's too; any
-other name is a disk's, a Bad file name.  WIDTH #N,W sets file N's
+an Illegal function call.  WIDTH "SCRN:",W is the screen's too, WIDTH
+LPRINT W and WIDTH "LPT1:",W the printer's; any other name is a disk's,
+a Bad file name.  WIDTH #N,W sets file N's
 width (F_WID), Bad file mode when it is not open.  A width is 1 to 255,
 and 255 is a line with no end.  The last comma column is a zone short
 of the width, less what is left over, as a byte (PTRWDC).
@@ -138,7 +139,6 @@ WIDTH #3,40
 Bad file mode
 Ok
 WIDTH LPRINT 80
-WIDTH LPRINT is not in x-basic yet
 Ok
 WIDTH ,25
 Ok
