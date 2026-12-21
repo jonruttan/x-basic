@@ -567,6 +567,9 @@
       ; function key line off
       (lit screen) #t
       (lit screen-rows) 25
+      ; the attribute the screen starts in: white on black (PC-BASIC's
+      ; COLOR, text mode)
+      (lit screen-attr) 7
       (lit array-size) 11
       (lit fold-case) #t
       (lit error-text) (fn (_ code) (%gw-error-texts get-or "Unprintable error" (%gw-error-number code)))

@@ -45,7 +45,8 @@
   files-wild? files-matching files-named files-shown files-file? files-there? files-kill! files-rename!
   files-write-bytes! files-binary-byte files-record!)
 (import basic/cpu cpu-make cpu-call!)
-(import basic/crt crt-make crt-clear! crt-locate! crt-rows crt-cols crt-row crt-col crt-at crt-write!)
+(import basic/crt crt-make crt-clear! crt-locate! crt-attr crt-attr! crt-rows crt-cols crt-row crt-col crt-at crt-attr-at
+  crt-write!)
 (import basic/parse basic-parse-line basic-parse-value basic-items basic-parse-common)
 (import basic/mem
   mem-peek mem-poke! mem-word mem-word! mem-write! mem-read mem-make mem-at mem-clear! mem-string!
@@ -76,7 +77,7 @@
       ; what is written to the screen goes to as well
       (m set! (lit term) out)
       (let ((crt (if (dialect get-or #f (lit screen))
-                   (crt-make (dialect get (lit screen-rows)) (dialect get (lit width)))
+                   (crt-make (dialect get (lit screen-rows)) (dialect get (lit width)) (dialect get (lit screen-attr)))
                    ())))
         (m set! (lit crt) crt)
         (m set! (lit out) (if (null? crt) out (fn (_ text) (crt-write! crt text) (out text)))))
@@ -1710,8 +1711,46 @@
           (%bx-cursor! m (int- y 1) (int- x 1))
           ())))))
 
+; The ANSI colour of each of the screen's colours 0 to 7: black, blue,
+; green, cyan, red, magenta, brown, white
+(def %bx-ansi-colours (list 0 4 2 6 1 5 3 7))
+
+; The escape that sets the terminal's colours to attribute ATTR's: its
+; foreground, bright from 8, its background, and blinking at bit 7
+(def %bx-sgr
+  (fn (_ attr)
+    (let ((fg (int& attr 15)) (bg (int& (int>> attr 4) 7)))
+      (Str8 append "\x1b[0;"
+        (%bx-decimal (int+ (if (int< fg 8) 30 90) (List ref (int& fg 7) %bx-ansi-colours)))
+        ";" (%bx-decimal (int+ 40 (List ref bg %bx-ansi-colours)))
+        (if (int= (int& attr 128) 0) "" ";5")
+        "m"))))
+
+; COLOR FORE, BACK, BORDER in text mode, as the OEM's SETCLR is documented
+; for it (PC-BASIC's COLOR): FORE 0 to 31, 16 to 31 blinking; BACK 0 to 15,
+; taken mod 8; BORDER 0 to 15, kept, with no border on a terminal.  One
+; not given keeps what it was, and one at least must be.  ?FC else.  The
+; attribute after is BACK times 16 plus FORE's colour, bit 7 for blinking,
+; and the terminal is sent its colours.
+(def %bx-color
+  (fn (_ m params bad)
+    (let ((crt (m get (lit crt))))
+      (let ((attr (crt-attr crt)))
+        (let ((fore (%bx-scnint m params bad 0)) (back (%bx-scnint m params bad 1))
+              (border (%bx-scnint m params bad 2)))
+          (when (and (null? fore) (null? back) (null? border)) (%bx-fail "FC"))
+          (when (and (not (null? fore)) (int< 31 fore)) (%bx-fail "FC"))
+          (when (and (not (null? back)) (int< 15 back)) (%bx-fail "FC"))
+          (when (and (not (null? border)) (int< 15 border)) (%bx-fail "FC"))
+          (let ((fore (if (null? fore) (int+ (int& attr 15) (int>> (int& attr 128) 3)) fore))
+                (back (if (null? back) (int& (int>> attr 4) 7) (int& back 7))))
+            (unless (null? border) (m set! (lit border) border))
+            (crt-attr! crt (int+ (int+ (int* (int>> fore 4) 128) (int* back 16)) (int& fore 15)))
+            ((m get (lit term)) (%bx-sgr (crt-attr crt)))
+            ()))))))
+
 ; SCREEN(Y, X [, Z]): the character at line Y and column X, each from 1,
-; ?FC past the screen; with Z not 0 its attribute, 7 with no COLOR here
+; ?FC past the screen; with Z not 0 its attribute
 ; (SCRENF)
 (def %bx-screen-at
   (fn (_ m args)
@@ -1719,7 +1758,7 @@
       (when (or (int= y 0) (int< (crt-rows crt) y)) (%bx-fail "FC"))
       (when (or (int= x 0) (int< (%bx-linlen m) x)) (%bx-fail "FC"))
       (if (and (not (null? (rest (rest args)))) (not (int= (%bx-byte m (List third args)) 0)))
-        (%bx-int m 7)
+        (%bx-int m (crt-attr-at crt (int- y 1) (int- x 1)))
         (%bx-int m (crt-at crt (int- y 1) (int- x 1)))))))
 
 ; The printer's line ended when it is not at its start (FINLPT), as a
@@ -2220,6 +2259,7 @@
       ((eq? tag (lit list)) (%bx-list m (List second st) (List third st)))
       ((eq? tag (lit cls)) (%bx-cls m (List second st) (List third st)))
       ((eq? tag (lit locate)) (%bx-locate m (List second st) (List third st)))
+      ((eq? tag (lit color)) (%bx-color m (List second st) (List third st)))
       ((eq? tag (lit llist)) (%bx-to-printer m (fn (_) (%bx-list m (List second st) (List third st)))))
       ((eq? tag (lit clear)) (%bx-clear! m))
       ((eq? tag (lit def)) (%bx-def m st))

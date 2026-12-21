@@ -1033,6 +1033,7 @@
                     (#t (%bp-jump d ts (lit run)))))
                 ((and (str=? word "CLS") (d get-or #f (lit screen))) (%bp-scnint-statement d ts (lit cls) 1))
                 ((and (str=? word "LOCATE") (d get-or #f (lit screen))) (%bp-scnint-statement d ts (lit locate) 5))
+                ((and (str=? word "COLOR") (d get-or #f (lit screen))) (%bp-scnint-statement d ts (lit color) 3))
                 ((str=? word "LIST") (%bp-list d ts))
                 ((str=? word "RENUM") (%bp-renum d ts))
                 ((and (str=? word "WIDTH") (d get-or #f (lit files))) (%bp-width d ts))
