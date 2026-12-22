@@ -192,6 +192,12 @@ way (`lib/basic/gwbasic.x`), run by the same machine with
   the terminal shows it. `CLS` and `LOCATE` send the terminal the escapes
   that clear it and move its cursor. The function key line is off, and
   the cursor's look (`LOCATE`'s last three numbers) has no effect.
+  `COLOR` sets the foreground (0 to 31, 16 and up blinking) and the
+  background (0 to 15, taken mod 8) of what is written next, with ranges
+  as PC-BASIC documents them since GW-BASIC's checks aren't in the
+  source; the terminal gets the matching colour escapes, and
+  `SCREEN(Y,X,1)` reads a cell's attribute. A terminal has no border, so
+  the border colour is checked and kept but shows nothing.
 - **The printer.** `LPRINT`, `LPRINT USING`, `LLIST`, `LPOS` and `WIDTH
   LPRINT`, as GIO86.ASM and GIOLPT.ASM run them. GW-BASIC hands the
   printer's bytes to machine code that isn't in the source, so here they
