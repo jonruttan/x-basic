@@ -129,11 +129,20 @@
 ; is read.  EDIT, when given, is the machine's edit.  The lines after one
 ; that ends the session (SYSTEM) are not typed.  A line that is
 ; %basic-ctrl-c is not shown: the machine's break is called.
-; TEXT with each escape byte shown as <ESC>
+; TEXT with each escape byte shown as <ESC> and each bell as <BEL>
 (def %basic-escapes-shown
   (fn (_ text)
-    (Str8 join "" (List map (fn (_ i) (let ((b (str-byte-ref text i))) (if (int= b 27) "<ESC>" (bytes->str (list b)))))
+    (Str8 join "" (List map (fn (_ i) (let ((b (str-byte-ref text i))) (match ((int= b 27) "<ESC>") ((int= b 7) "<BEL>") (#t (bytes->str (list b))))))
                     (List range 0 (str-byte-len text))))))
+
+; The notes the last machine sent, a line each: its voice, frequency and
+; duration
+(def %gw-notes-shown
+  (fn (_)
+    (let ((num (fn (_ n) (Str8 trim (mbf->str (mbf-int n))))))
+      (List for-each
+        (fn (_ note) (basic-term-out (Str8 join " " (List map num note))) (basic-term-out "\n"))
+        ((%basic-last get (lit machine)) get-or () (lit notes))))))
 
 ; The machine the last text was typed into
 (def %basic-last (Dict make))
