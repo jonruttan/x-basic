@@ -47,7 +47,8 @@
 (import basic/cpu cpu-make cpu-call!)
 (import basic/crt crt-make crt-clear! crt-locate! crt-attr crt-attr! crt-rows crt-cols crt-row crt-col crt-at crt-attr-at
   crt-write!)
-(import basic/parse basic-parse-line basic-parse-value basic-items basic-parse-common)
+(import basic/parse basic-parse-line basic-parse-expr basic-parse-value basic-items basic-parse-common)
+(import basic/mml mml-run mml-fetch mml-fetchz mml-back! mml-number mml-execute!)
 (import basic/mem
   mem-peek mem-poke! mem-word mem-word! mem-write! mem-read mem-make mem-at mem-clear! mem-string!
   mem-free mem-program! mem-var mem-var! mem-array-new! mem-array-erase! mem-element mem-falloc!
@@ -193,7 +194,7 @@
     (m set! (lit deftbl) (Vector make 26 (%bx-dialect m (lit default-type))))
     (m set! (lit base) 0)
     (m set! (lit option) #f)
-    (%bx-sound-reset! m)
+    (%bx-sound-init! m)
     (when ((m get (lit numbers)) get-or #f (lit rnd-clear))
       (m set! (lit rnd) (%bx-kit m (lit rnd-seed))))
     ; ON ERROR's line (ONELIN), whether its routine is running (ONEFLG),
@@ -1794,7 +1795,7 @@
                                         (not (int< 0 (cmp v (%bx-arith m (lit sub) (single 0) top))))))))
                 (when (big? ticks) (%bx-fail "FC"))
                 (let ((n (%bx-arith m (lit mul) ticks (single 22))))
-                  (%bx-note! m 0 freq
+                  (%bx-note! m ((m get (lit music)) get (lit mode)) freq
                     (match
                       ((big? n) 65535)
                       ; from 32768 an integer less 65536 (FRQINT)
@@ -1802,6 +1803,151 @@
                         (int& ((%bx-kit m (lit integer)) (%bx-arith m (lit sub) n top)) 65535))
                       (#t (int& ((%bx-kit m (lit integer)) n) 65535)))))))))
         ()))))
+
+; PLAY's settings as SNDINI makes them, at CLEAR: the tempo in beats a
+; minute (BEATS), a note's length, 4 a quarter note (NOTELN), the octave,
+; how much of a note sounds, 1 all, 2 3/4, 3 7/8 (MSCALE), and the voice,
+; 0 the foreground, 1 the background (MMODE); and the sound stopped
+(def %bx-sound-init!
+  (fn (_ m)
+    (let ((music (Dict make)))
+      (music set! (lit beats) 120)
+      (music set! (lit length) 4)
+      (music set! (lit octave) 4)
+      (music set! (lit scale) 3)
+      (music set! (lit mode) 0)
+      (m set! (lit music) music))
+    (%bx-sound-reset! m)))
+
+; The frequencies of the top octave, 6, C to B (NOTTAB); a lower octave's
+; are these halved for each octave below, rounded up from a half
+(def %bx-octave-6 (list 4186 4435 4699 4978 5274 5588 5920 6272 6645 7040 7459 7902))
+
+; A note's index into NOTTAB, by its letter A to G doubled less one, a
+; sharp one more and a flat one less: 255 for none (NOTXLT)
+(def %bx-note-index (list 18 20 22 24 255 2 4 6 8 10 255 12 14 16 18))
+
+; A command's number as a byte, as DL holds it
+(def %bx-dl (fn (_ n) (int& n 255)))
+
+; A note of FREQ, 0 a pause, LEN long (4 a quarter note), as PPAUS2 plays
+; it: 96000 / (tempo x LEN) 400ths of a second, each dot after it half as
+; long again, ?FC past 16 bits.  A pause, and all of a note played legato,
+; is sent as it is; else 7/8 or 3/4 of it sounds, 1 at least, and the rest
+; is a pause.
+(def %bx-play-length
+  (fn (_ m st freq len)
+    (let ((music (m get (lit music))))
+      (let ((dur (int/ 96000 (int* (music get (lit beats)) len))))
+        (unless (int= dur 0)
+          (let ((dots (fn (self dur)
+                        (let ((b (mml-fetch st)))
+                          (match
+                            ((null? b) dur)
+                            ((int= b 46)
+                              (let ((p (int* dur 3)))
+                                (unless (int= (int>> (int>> p 16) 1) 0) (%bx-fail "FC"))
+                                (self (int>> (int& p 65535) 1))))
+                            (#t (do (mml-back! st) dur)))))))
+            (let ((dur (dots dur)) (scale (music get (lit scale))) (voice (music get (lit mode))))
+              (if (or (int= freq 0) (int= scale 1)) (%bx-note! m voice freq dur)
+                (let ((on (int>> (int& (int* dur (if (int= scale 2) 3 7)) 65535) scale)))
+                  (%bx-note! m voice freq (if (int= on 0) 1 on))
+                  (let ((off (int>> dur scale)))
+                    (unless (int= off 0) (%bx-note! m voice 0 off))))))))))))
+
+; Note INDEX, 0 a pause, in OCTAVE, its length the number after it when
+; one follows, 1 to 64, else the current length (PLYNU3)
+(def %bx-play-tone
+  (fn (_ m st index octave)
+    (let ((len (let ((b (mml-fetch st)))
+                 (if (null? b) ((m get (lit music)) get (lit length))
+                   (let ((n (%bx-dl (mml-number st b))))
+                     (when (int< 64 n) (%bx-fail "FC"))
+                     (if (int= n 0) ((m get (lit music)) get (lit length)) n))))))
+      (%bx-play-length m st
+        (if (int= index 0) 0
+          (let ((f (List ref (int- (int/ index 2) 1) %bx-octave-6)) (shift (int- 6 octave)))
+            (if (int= shift 0) f (int+ (int>> f shift) (int& (int>> f (int- shift 1)) 1)))))
+        len))))
+
+; PLAY's commands (PLYTAB): each (BYTE ARG? . RUN), RUN given the reader,
+; the byte, its number and whether one was given
+(def %bx-play-table
+  (fn (_ m)
+    (let ((music (m get (lit music)))
+          (need (fn (_ given) (unless given (%bx-fail "FC")))))
+      (let ((note (fn (_ st c n given)
+                    (let ((k (int* (int- c 64) 2)) (b (mml-fetch st)))
+                      (let ((i (List ref (match
+                                           ((null? b) (int- k 1))
+                                           ((or (int= b 35) (int= b 43)) k)
+                                           ((int= b 45) (int- k 2))
+                                           (#t (do (mml-back! st) (int- k 1))))
+                                 %bx-note-index)))
+                        (when (int= i 255) (%bx-fail "FC"))
+                        (%bx-play-tone m st i (music get (lit octave))))))))
+        (List append
+          (List map (fn (_ c) (pair c (pair #f note))) (list 65 66 67 68 69 70 71))
+          (list
+            ; M L, S, N: how much of each note sounds; F, B: the voice
+            (pair 77 (pair #f (fn (_ st c n given)
+                                (let ((b (mml-fetchz st)))
+                                  (match
+                                    ((int= b 76) (music set! (lit scale) 1))
+                                    ((int= b 83) (music set! (lit scale) 2))
+                                    ((int= b 78) (music set! (lit scale) 3))
+                                    ((int= b 70) (music set! (lit mode) 0))
+                                    ((int= b 66) (music set! (lit mode) 1))
+                                    (#t (%bx-fail "FC")))))))
+            ; N 0 to 84: a note by its number, 0 a pause
+            (pair 78 (pair #t (fn (_ st c n given)
+                                (need given)
+                                (let ((n (%bx-dl n)))
+                                  (match
+                                    ((int= n 0) (%bx-play-tone m st 0 (music get (lit octave))))
+                                    ((int< 84 n) (%bx-fail "FC"))
+                                    (#t (%bx-play-tone m st (int* (int+ (int% (int- n 1) 12) 1) 2)
+                                          (int/ (int- n 1) 12))))))))
+            ; O 0 to 6: the octave
+            (pair 79 (pair #t (fn (_ st c n given)
+                                (need given)
+                                (when (int< 6 (%bx-dl n)) (%bx-fail "FC"))
+                                (music set! (lit octave) (%bx-dl n)))))
+            ; P 1 to 64: a pause that long, none for 0
+            (pair 80 (pair #t (fn (_ st c n given)
+                                (need given)
+                                (let ((n (%bx-dl n)))
+                                  (when (int< 64 n) (%bx-fail "FC"))
+                                  (unless (int= n 0) (%bx-play-length m st 0 n))))))
+            ; T 32 to 255: the tempo
+            (pair 84 (pair #t (fn (_ st c n given)
+                                (when (int< (%bx-dl n) 32) (%bx-fail "FC"))
+                                (music set! (lit beats) (%bx-dl n)))))
+            ; L 1 to 64: the notes' length
+            (pair 76 (pair #t (fn (_ st c n given)
+                                (need given)
+                                (let ((n (%bx-dl n)))
+                                  (when (or (int= n 0) (int< 64 n)) (%bx-fail "FC"))
+                                  (music set! (lit length) n)))))
+            (pair 88 (pair #f mml-execute!))))))))
+
+; The variable whose name is BYTES, its value
+(def %bx-named-value
+  (fn (_ m bytes)
+    (let ((d (m get (lit dialect))))
+      (%bx-eval m (first (basic-parse-expr d (basic-lex d (bytes->str bytes))))))))
+
+; PLAY E: the string E run as PLAY's commands (PLAYS, MACLNG), =NAME; an
+; integer (FRCINT) and X NAME; a string (FRESTR)
+(def %bx-play
+  (fn (_ m e)
+    (let ((v (%bx-eval m e)))
+      (when (pair? v) (%bx-fail "TM"))
+      (mml-run (%bx-string v) (%bx-play-table m)
+        (fn (_ name) ((%bx-kit m (lit integer)) (%bx-number (%bx-named-value m name))))
+        (fn (_ name) (let ((s (%bx-named-value m name))) (when (pair? s) (%bx-fail "TM")) (%bx-string s))))
+      ())))
 
 ; SCREEN(Y, X [, Z]): the character at line Y and column X, each from 1,
 ; ?FC past the screen; with Z not 0 its attribute
@@ -2316,6 +2462,7 @@
       ((eq? tag (lit color)) (%bx-color m (List second st) (List third st)))
       ((eq? tag (lit beep)) (%bx-beep m))
       ((eq? tag (lit sound)) (%bx-sound m (List second st) (List third st)))
+      ((eq? tag (lit play)) (%bx-play m (List second st)))
       ((eq? tag (lit llist)) (%bx-to-printer m (fn (_) (%bx-list m (List second st) (List third st)))))
       ((eq? tag (lit clear)) (%bx-clear! m))
       ((eq? tag (lit def)) (%bx-def m st))

@@ -198,11 +198,12 @@ way (`lib/basic/gwbasic.x`), run by the same machine with
   source; the terminal gets the matching colour escapes, and
   `SCREEN(Y,X,1)` reads a cell's attribute. A terminal has no border, so
   the border colour is checked and kept but shows nothing.
-- **Sound.** `BEEP` and `SOUND`, as GWSTS.ASM reads them. GW-BASIC hands
-  each note to machine code that isn't in the source, so x-basic keeps
-  the notes it sends, a frequency and a duration each, and calls the
-  machine's sound with each when it has one. With none, `BEEP` rings the
-  terminal's bell and `SOUND` is silent. `PLAY` isn't here yet.
+- **Sound.** `BEEP`, `SOUND` and `PLAY`, as GWSTS.ASM reads them, PLAY's
+  string read as MACLNG.ASM reads one. GW-BASIC hands each note to
+  machine code that isn't in the source, so x-basic keeps the notes it
+  sends, a voice, a frequency and a duration each, and calls the machine's
+  sound with each when it has one. With none, `BEEP` rings the terminal's
+  bell and `SOUND` and `PLAY` are silent.
 - **The printer.** `LPRINT`, `LPRINT USING`, `LLIST`, `LPOS` and `WIDTH
   LPRINT`, as GIO86.ASM and GIOLPT.ASM run them. GW-BASIC hands the
   printer's bytes to machine code that isn't in the source, so here they
