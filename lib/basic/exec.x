@@ -193,6 +193,7 @@
     (m set! (lit deftbl) (Vector make 26 (%bx-dialect m (lit default-type))))
     (m set! (lit base) 0)
     (m set! (lit option) #f)
+    (%bx-sound-reset! m)
     (when ((m get (lit numbers)) get-or #f (lit rnd-clear))
       (m set! (lit rnd) (%bx-kit m (lit rnd-seed))))
     ; ON ERROR's line (ONELIN), whether its routine is running (ONEFLG),
@@ -1749,6 +1750,59 @@
             ((m get (lit term)) (%bx-sgr (crt-attr crt)))
             ()))))))
 
+; --- sound ----------------------------------------------------------------
+
+; A note sent to the speaker as DONOTE is sent one, the OEM's and not in
+; the source: VOICE 0 for the foreground, 255 to stop the sound and empty
+; the queue; FREQ in hertz; DUR in 22nds of a clock tick, 1/400 s.  The
+; machine keeps the notes sent, and a machine's sound, when it has one,
+; is called with each.
+(def %bx-note!
+  (fn (_ m voice freq dur)
+    (m set! (lit notes) (if (int= voice 255) () (List append (m get-or () (lit notes)) (list (list voice freq dur)))))
+    (let ((sound (m get-or () (lit sound))))
+      (unless (null? sound) (sound voice freq dur)))))
+
+; The sound stopped and its queue emptied (SNDRST), as CLEAR does it
+; (SNDINI)
+(def %bx-sound-reset! (fn (_ m) (%bx-note! m 255 0 0)))
+
+; BEEP: 800 hertz for 1/4 second (BEEPS); a machine with no sound sends
+; the terminal a bell
+(def %bx-beep
+  (fn (_ m)
+    (%bx-note! m 0 800 100)
+    (when (null? (m get-or () (lit sound))) ((m get (lit term)) "\x07"))
+    ()))
+
+; SOUND F, D (SOUNDS): F an integer (GETIN2), ?OV outside -32768 to
+; 32767, at least 37 taken as 16 bits without a sign; D in clock ticks,
+; 0 to stop the sound, ?FC from 65536, made a duration of 22 a tick,
+; 65535 at most, an integer as FRQINT makes one
+(def %bx-sound
+  (fn (_ m f d)
+    (let ((freq (let ((i ((%bx-kit m (lit integer)) (%bx-number (%bx-eval m f)))))
+                  (when (or (int< i -32768) (int< 32767 i)) (%bx-fail "OV"))
+                  (int& i 65535))))
+      (when (int< freq 37) (%bx-fail "FC"))
+      (let ((ticks ((%bx-kit m (lit fit)) 4 (%bx-number (%bx-eval m d)))))
+        (if ((%bx-kit m (lit zero?)) ticks) (%bx-sound-reset! m)
+          (let ((cmp (%bx-kit m (lit cmp))) (single (fn (_ n) ((%bx-kit m (lit fit)) 4 (%bx-int m n)))))
+            (let ((top (%bx-arith m (lit mul) (single 256) (single 256))))
+              ; whether V's size is 65536 or more, as its exponent shows
+              (let ((big? (fn (_ v) (or (not (int< (cmp v top) 0))
+                                        (not (int< 0 (cmp v (%bx-arith m (lit sub) (single 0) top))))))))
+                (when (big? ticks) (%bx-fail "FC"))
+                (let ((n (%bx-arith m (lit mul) ticks (single 22))))
+                  (%bx-note! m 0 freq
+                    (match
+                      ((big? n) 65535)
+                      ; from 32768 an integer less 65536 (FRQINT)
+                      ((not (int< (cmp n (%bx-arith m (lit add) (single 32767) (single 1))) 0))
+                        (int& ((%bx-kit m (lit integer)) (%bx-arith m (lit sub) n top)) 65535))
+                      (#t (int& ((%bx-kit m (lit integer)) n) 65535)))))))))
+        ()))))
+
 ; SCREEN(Y, X [, Z]): the character at line Y and column X, each from 1,
 ; ?FC past the screen; with Z not 0 its attribute
 ; (SCRENF)
@@ -2260,6 +2314,8 @@
       ((eq? tag (lit cls)) (%bx-cls m (List second st) (List third st)))
       ((eq? tag (lit locate)) (%bx-locate m (List second st) (List third st)))
       ((eq? tag (lit color)) (%bx-color m (List second st) (List third st)))
+      ((eq? tag (lit beep)) (%bx-beep m))
+      ((eq? tag (lit sound)) (%bx-sound m (List second st) (List third st)))
       ((eq? tag (lit llist)) (%bx-to-printer m (fn (_) (%bx-list m (List second st) (List third st)))))
       ((eq? tag (lit clear)) (%bx-clear! m))
       ((eq? tag (lit def)) (%bx-def m st))
