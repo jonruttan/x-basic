@@ -1035,6 +1035,8 @@
                 ((and (str=? word "LOCATE") (d get-or #f (lit screen))) (%bp-scnint-statement d ts (lit locate) 5))
                 ((and (str=? word "COLOR") (d get-or #f (lit screen))) (%bp-scnint-statement d ts (lit color) 3))
                 ((and (str=? word "BEEP") (d get-or #f (lit sound))) (pair (list (list (lit beep))) ts))
+                ((and (str=? word "PLAY") (d get-or #f (lit sound)))
+                  (let ((e (basic-parse-expr d ts))) (pair (list (list (lit play) (first e))) (rest e))))
                 ((and (str=? word "SOUND") (d get-or #f (lit sound)))
                   (let ((f (basic-parse-expr d ts)))
                     (let ((dur (basic-parse-expr d (%bp-expect-c (rest f) ","))))
