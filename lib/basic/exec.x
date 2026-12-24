@@ -47,6 +47,7 @@
 (import basic/cpu cpu-make cpu-call!)
 (import basic/crt crt-make crt-clear! crt-locate! crt-attr crt-attr! crt-rows crt-cols crt-row crt-col crt-at crt-attr-at
   crt-write!)
+(import basic/pixels pixels-make pixels-cols pixels-rows pixels-clear! pixels-in? pixels-at pixels-set!)
 (import basic/parse basic-parse-line basic-parse-expr basic-parse-value basic-items basic-parse-common)
 (import basic/mml mml-run mml-fetch mml-fetchz mml-back! mml-number mml-execute!)
 (import basic/mem
@@ -82,6 +83,13 @@
                    ())))
         (m set! (lit crt) crt)
         (m set! (lit out) (if (null? crt) out (fn (_ text) (crt-write! crt text) (out text)))))
+      ; the screen's mode, 0 for text, its pixels in a graphics mode, and
+      ; the last point drawn (GRPACX, GRPACY)
+      (m set! (lit mode) 0)
+      (m set! (lit burst) 0)
+      (m set! (lit pixels) ())
+      (m set! (lit gx) 0)
+      (m set! (lit gy) 0)
       (m set! (lit zeros) zeros)
       (m set! (lit in) in)
       (m set! (lit key) key)
@@ -833,6 +841,7 @@
         ((str=? word "POS") (if (null? (m get (lit crt))) (%bx-int m (m get (lit col))) (%bx-pos m)))
         ((str=? word "CSRLIN") (%bx-csrlin m))
         ((str=? word "SCREEN") (%bx-screen-at m args))
+        ((str=? word "POINT") (%bx-point m args))
         ((str=? word "LPOS") (do (%bx-byte m a) (%bx-int m (int+ ((m get (lit printer)) get (lit col)) 1))))
         ((str=? word "EOF") (%bx-eof m a))
         ((str=? word "LOC") (%bx-loc m a))
@@ -1673,10 +1682,12 @@
         n))))
 
 ; CLS [N]: every cell blank and the cursor at the top left, the terminal
-; cleared (CLRSCN).  N is read and has no effect here.
+; cleared (CLRSCN), and in a graphics mode every pixel 0.  N is read and
+; has no effect here.
 (def %bx-cls
   (fn (_ m params bad)
     (%bx-scnint m params bad 0)
+    (%bx-pixels-clear! m)
     (crt-clear! (m get (lit crt)))
     (m set! (lit col) 0)
     ((m get (lit term)) "\x1b[2J\x1b[H")
@@ -1736,6 +1747,25 @@
 ; and the terminal is sent its colours.
 (def %bx-color
   (fn (_ m params bad)
+    (match
+      ((int= (m get (lit mode)) 0) (%bx-color-text m params bad))
+      ((int= (m get (lit mode)) 1) (%bx-color-palette m params bad))
+      (#t (%bx-fail "FC")))))
+
+; COLOR BACK, PALETTE in SCREEN 1, as PC-BASIC documents it: each 0 to
+; 255, ?FC else, one at least, kept; BACK attribute 0's colour and
+; PALETTE's evenness the colours of 1 to 3.  No pixel changes here.
+(def %bx-color-palette
+  (fn (_ m params bad)
+    (let ((back (%bx-scnint m params bad 0)) (palette (%bx-scnint m params bad 1)))
+      (%bx-scnint m params bad 2)
+      (when (and (null? back) (null? palette)) (%bx-fail "FC"))
+      (unless (null? back) (m set! (lit background) back))
+      (unless (null? palette) (m set! (lit palette) palette))
+      ())))
+
+(def %bx-color-text
+  (fn (_ m params bad)
     (let ((crt (m get (lit crt))))
       (let ((attr (crt-attr crt)))
         (let ((fore (%bx-scnint m params bad 0)) (back (%bx-scnint m params bad 1))
@@ -1750,6 +1780,103 @@
             (crt-attr! crt (int+ (int+ (int* (int>> fore 4) 128) (int* back 16)) (int& fore 15)))
             ((m get (lit term)) (%bx-sgr (crt-attr crt)))
             ()))))))
+
+; --- graphics -------------------------------------------------------------
+
+; The screen's graphics modes are the OEM's (SCRSTT, PIXSIZ, MAPXYC, SETC,
+; READC), not in the source: the dialect's, each (MODE COLS ROWS TOP
+; WIDTH), TOP its highest attribute and WIDTH its text's.  The machine
+; keeps the pixels, and a machine's draw, when it has one, is called with
+; each change: (mode MODE COLS ROWS), (clear) and (pixel X Y ATTR).
+
+; The current mode's (MODE COLS ROWS TOP WIDTH), nil in text mode
+(def %bx-graphics-mode
+  (fn (_ m)
+    (let ((mode (m get (lit mode))))
+      (List find (fn (_ g) (int= (first g) mode)) ((m get (lit dialect)) get-or () (lit graphics))))))
+
+(def %bx-drawn
+  (fn (_ m . event)
+    (let ((draw (m get-or () (lit draw)))) (unless (null? draw) (apply draw event)))))
+
+(def %bx-pixels-clear!
+  (fn (_ m)
+    (let ((p (m get (lit pixels))))
+      (unless (null? p) (pixels-clear! p) (%bx-drawn m (lit clear))))))
+
+; SCREEN MODE, BURST, APAGE, VPAGE (SCRSTT), as PC-BASIC documents the
+; IBM's: one at least, ?MO else; each 0 to 255 and the current one when
+; not given; MODE 0 or one of the dialect's, BURST any, and the pages 0,
+; the one page kept here; ?FC else.  A new mode, or BURST from 0 to not
+; or back, clears the screen; a graphics mode sets the text's width and
+; puts the last point at the screen's middle.
+(def %bx-screen-mode
+  (fn (_ m params bad)
+    (when (List all? (fn (_ e) (null? e)) params) (%bx-fail "MO"))
+    (let ((mode (%bx-scnint m params bad 0)) (burst (%bx-scnint m params bad 1)))
+      (List for-each (fn (_ i) (let ((n (%bx-scnint m params bad i))) (unless (or (null? n) (int= n 0)) (%bx-fail "FC"))))
+        (list 2 3))
+      (let ((mode (if (null? mode) (m get (lit mode)) mode)) (burst (if (null? burst) (m get (lit burst)) burst)))
+        (let ((g (List find (fn (_ g) (int= (first g) mode)) ((m get (lit dialect)) get-or () (lit graphics)))))
+          (when (and (null? g) (not (int= mode 0))) (%bx-fail "FC"))
+          (let ((changed (or (not (int= mode (m get (lit mode))))
+                             (not (eq? (int= burst 0) (int= (m get (lit burst)) 0))))))
+            (m set! (lit mode) mode)
+            (m set! (lit burst) burst)
+            (when changed
+              (if (null? g) (m set! (lit pixels) ())
+                (let ((cols (List second g)) (rows (List third g)))
+                  (m set! (lit pixels) (pixels-make cols rows))
+                  (m set! (lit gx) (int/ cols 2))
+                  (m set! (lit gy) (int/ rows 2))
+                  (%bx-screen-width! m (List ref 4 g))))
+              (%bx-drawn m (lit mode) mode (if (null? g) 0 (List second g)) (if (null? g) 0 (List third g)))
+              (crt-clear! (m get (lit crt)))
+              (m set! (lit col) 0)
+              ((m get (lit term)) "\x1b[2J\x1b[H"))
+            ()))))))
+
+; N as 16 bits with a sign, as ADD leaves a coordinate
+(def %bx-word-wrap
+  (fn (_ n) (let ((w (int& n 65535))) (if (int< w 32768) w (int- w 65536)))))
+
+; The point [STEP] (X, Y) as (X . Y), each an integer (GETIN2), STEP's
+; from the last point; the last point after it (SCAND)
+(def %bx-point-at
+  (fn (_ m step x y)
+    (let ((x ((%bx-kit m (lit integer)) (%bx-number (%bx-eval m x))))
+          (y ((%bx-kit m (lit integer)) (%bx-number (%bx-eval m y)))))
+      (let ((x (if step (%bx-word-wrap (int+ (m get (lit gx)) x)) x))
+            (y (if step (%bx-word-wrap (int+ (m get (lit gy)) y)) y)))
+        (m set! (lit gx) x)
+        (m set! (lit gy) y)
+        (pair x y)))))
+
+; PSET and PRESET [STEP] (X, Y) [, ATTR] (PSETC, ATRENT): ATTR 0 to 255,
+; ?FC else, PSET's the mode's highest when not given and PRESET's 0; past
+; the highest the highest, as PC-BASIC documents it (SETATR).  ?FC in
+; text mode (PIXSIZ); a point off the screen is not drawn (SCALXY).
+(def %bx-pset
+  (fn (_ m step x y attr preset)
+    (let ((p (%bx-point-at m step x y)) (a (if (null? attr) () (%bx-byte m (%bx-eval m attr)))))
+      (let ((g (%bx-graphics-mode m)))
+        (when (null? g) (%bx-fail "FC"))
+        (let ((top (List ref 3 g)) (pixels (m get (lit pixels))))
+          (let ((a (match ((null? a) (if preset 0 top)) ((int< top a) top) (#t a))))
+            (when (pixels-in? pixels (first p) (rest p))
+              (pixels-set! pixels (first p) (rest p) a)
+              (%bx-drawn m (lit pixel) (first p) (rest p) a))
+            ()))))))
+
+; POINT(X, Y): the pixel's attribute, -1 off the screen; ?FC in text mode,
+; as PC-BASIC documents it.  The last point is kept (POINT).
+(def %bx-point
+  (fn (_ m args)
+    (let ((x ((%bx-kit m (lit integer)) (%bx-number (first args))))
+          (y ((%bx-kit m (lit integer)) (%bx-number (List second args)))))
+      (when (null? (%bx-graphics-mode m)) (%bx-fail "FC"))
+      (let ((pixels (m get (lit pixels))))
+        (%bx-int m (if (pixels-in? pixels x y) (pixels-at pixels x y) -1))))))
 
 ; --- sound ----------------------------------------------------------------
 
@@ -2460,6 +2587,8 @@
       ((eq? tag (lit cls)) (%bx-cls m (List second st) (List third st)))
       ((eq? tag (lit locate)) (%bx-locate m (List second st) (List third st)))
       ((eq? tag (lit color)) (%bx-color m (List second st) (List third st)))
+      ((eq? tag (lit screen-mode)) (%bx-screen-mode m (List second st) (List third st)))
+      ((eq? tag (lit pset)) (%bx-pset m (List ref 1 st) (List ref 2 st) (List ref 3 st) (List ref 4 st) (List ref 5 st)))
       ((eq? tag (lit beep)) (%bx-beep m))
       ((eq? tag (lit sound)) (%bx-sound m (List second st) (List third st)))
       ((eq? tag (lit play)) (%bx-play m (List second st)))

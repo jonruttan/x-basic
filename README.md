@@ -198,6 +198,13 @@ way (`lib/basic/gwbasic.x`), run by the same machine with
   source; the terminal gets the matching colour escapes, and
   `SCREEN(Y,X,1)` reads a cell's attribute. A terminal has no border, so
   the border colour is checked and kept but shows nothing.
+- **Graphics.** `SCREEN`, `PSET`, `PRESET` and `POINT`, as GENGRP.ASM runs
+  them. GW-BASIC hands a graphics screen to machine code that isn't in the
+  source, so the modes are IBM's as PC-BASIC documents them: `SCREEN 1`,
+  320 by 200 pixels in 4 attributes with 40 columns of text, and `SCREEN
+  2`, 640 by 200 in 2 with 80. x-basic keeps the pixels and calls the
+  machine's draw, when it has one, with each change; a terminal shows
+  none of them, and text stays text on a graphics screen.
 - **Sound.** `BEEP`, `SOUND` and `PLAY`, as GWSTS.ASM reads them, PLAY's
   string read as MACLNG.ASM reads one. GW-BASIC hands each note to
   machine code that isn't in the source, so x-basic keeps the notes it
