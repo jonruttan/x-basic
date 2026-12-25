@@ -203,6 +203,7 @@
     (m set! (lit base) 0)
     (m set! (lit option) #f)
     (%bx-sound-init! m)
+    (%bx-graphics-home! m)
     (when ((m get (lit numbers)) get-or #f (lit rnd-clear))
       (m set! (lit rnd) (%bx-kit m (lit rnd-seed))))
     ; ON ERROR's line (ONELIN), whether its routine is running (ONEFLG),
@@ -1792,7 +1793,7 @@
 ; The current mode's (MODE COLS ROWS TOP WIDTH), nil in text mode
 (def %bx-graphics-mode
   (fn (_ m)
-    (let ((mode (m get (lit mode))))
+    (let ((mode (m get-or 0 (lit mode))))
       (List find (fn (_ g) (int= (first g) mode)) ((m get (lit dialect)) get-or () (lit graphics))))))
 
 (def %bx-drawn
@@ -1827,14 +1828,22 @@
               (if (null? g) (m set! (lit pixels) ())
                 (let ((cols (List second g)) (rows (List third g)))
                   (m set! (lit pixels) (pixels-make cols rows))
-                  (m set! (lit gx) (int/ cols 2))
-                  (m set! (lit gy) (int/ rows 2))
+                  (%bx-graphics-home! m)
                   (%bx-screen-width! m (List ref 4 g))))
               (%bx-drawn m (lit mode) mode (if (null? g) 0 (List second g)) (if (null? g) 0 (List third g)))
               (crt-clear! (m get (lit crt)))
               (m set! (lit col) 0)
               ((m get (lit term)) "\x1b[2J\x1b[H"))
             ()))))))
+
+; The last point at the screen's middle in a graphics mode, at CLEAR
+; (GRPRST) and a new mode (GRPINI)
+(def %bx-graphics-home!
+  (fn (_ m)
+    (let ((g (%bx-graphics-mode m)))
+      (unless (null? g)
+        (m set! (lit gx) (int/ (List second g) 2))
+        (m set! (lit gy) (int/ (List third g) 2))))))
 
 ; N as 16 bits with a sign, as ADD leaves a coordinate
 (def %bx-word-wrap
@@ -1858,15 +1867,83 @@
 ; text mode (PIXSIZ); a point off the screen is not drawn (SCALXY).
 (def %bx-pset
   (fn (_ m step x y attr preset)
-    (let ((p (%bx-point-at m step x y)) (a (if (null? attr) () (%bx-byte m (%bx-eval m attr)))))
-      (let ((g (%bx-graphics-mode m)))
-        (when (null? g) (%bx-fail "FC"))
-        (let ((top (List ref 3 g)) (pixels (m get (lit pixels))))
-          (let ((a (match ((null? a) (if preset 0 top)) ((int< top a) top) (#t a))))
-            (when (pixels-in? pixels (first p) (rest p))
-              (pixels-set! pixels (first p) (rest p) a)
-              (%bx-drawn m (lit pixel) (first p) (rest p) a))
-            ()))))))
+    (let ((p (%bx-point-at m step x y)))
+      (let ((a (%bx-attr m attr preset)) (pixels (m get (lit pixels))))
+        (when (pixels-in? pixels (first p) (rest p)) (%bx-plot! m (first p) (rest p) a))
+        ()))))
+
+; The attribute ATTR names, as ATRENT reads it: 0 to 255, ?FC else, the
+; mode's highest when not given or PRESET's 0; past the highest the
+; highest, as PC-BASIC documents it (SETATR).  ?FC in text mode (PIXSIZ).
+(def %bx-attr
+  (fn (_ m attr preset)
+    (let ((a (if (null? attr) () (%bx-byte m (%bx-eval m attr)))) (g (%bx-graphics-mode m)))
+      (when (null? g) (%bx-fail "FC"))
+      (let ((top (List ref 3 g)))
+        (match ((null? a) (if preset 0 top)) ((int< top a) top) (#t a))))))
+
+(def %bx-plot!
+  (fn (_ m x y a)
+    (pixels-set! (m get (lit pixels)) x y a)
+    (%bx-drawn m (lit pixel) x y a)))
+
+; The point P on the screen, each coordinate past an edge taken to it
+; (SCALXY, "JUST TRUNCATE")
+(def %bx-clip
+  (fn (_ m p)
+    (let ((pixels (m get (lit pixels)))
+          (in (fn (_ n hi) (match ((int< n 0) 0) ((int< n hi) n) (#t (int- hi 1))))))
+      (pair (in (first p) (pixels-cols pixels)) (in (rest p) (pixels-rows pixels))))))
+
+; The line from A to B in attribute ATTR, each clipped, as DOGRPH and LINLP3
+; draw it: from the end with the smaller Y, a step along the axis that
+; changes more each point and along the other when the sum of its change,
+; begun at half the larger, reaches the larger
+(def %bx-draw-line
+  (fn (_ m a b attr)
+    (let ((a (%bx-clip m a)) (b (%bx-clip m b)))
+      (let ((a (if (int< (rest b) (rest a)) b a)) (b (if (int< (rest b) (rest a)) a b)))
+        (let ((dx (let ((d (int- (first b) (first a)))) (if (int< d 0) (int- 0 d) d)))
+              (dy (int- (rest b) (rest a)))
+              (sx (if (int< (first b) (first a)) -1 1)))
+          (let ((major (if (int< dy dx) dx dy)) (minor (if (int< dy dx) dy dx)) (x-major (int< dy dx)))
+            (let ((go (fn (self x y sum n)
+                        (unless (int= n 0)
+                          (%bx-plot! m x y attr)
+                          (let ((sum (int+ sum minor)))
+                            (let ((step (not (int< sum major))))
+                              (let ((sum (if step (int- sum major) sum))
+                                    (x (if (if x-major #t step) (int+ x sx) x))
+                                    (y (if (if x-major step #t) (int+ y 1) y)))
+                                (self x y sum (int- n 1)))))))))
+              (go (first a) (rest a) (int>> major 1) (int+ major 1)))))))))
+
+; LINE [[STEP] (X1, Y1)] - [STEP] (X2, Y2) [, [ATTR] [, B[F]]] (GLINE):
+; from the last point when the first is not given; a line, or with B the
+; box with those corners, its sides as BOXLIN draws them, or with BF the
+; box filled (DOBOXF), each clipped.  The last point is the second.
+(def %bx-gline
+  (fn (_ m from to attr box)
+    (let ((a (if (null? from) (pair (m get (lit gx)) (m get (lit gy))) (%bx-point-at m (first from) (List second from) (List third from)))))
+      (let ((b (%bx-point-at m (first to) (List second to) (List third to))))
+        (let ((c (%bx-attr m attr #f)))
+          (match
+            ((null? box) (%bx-draw-line m a b c))
+            ((eq? box (lit b))
+              (do (%bx-draw-line m (pair (first a) (rest b)) b c)
+                  (%bx-draw-line m a (pair (first b) (rest a)) c)
+                  (%bx-draw-line m (pair (first b) (rest a)) b c)
+                  (%bx-draw-line m a (pair (first a) (rest b)) c)))
+            (#t
+              (let ((a (%bx-clip m a)) (b (%bx-clip m b)))
+                (let ((x0 (if (int< (first b) (first a)) (first b) (first a)))
+                      (x1 (if (int< (first b) (first a)) (first a) (first b)))
+                      (y0 (if (int< (rest b) (rest a)) (rest b) (rest a)))
+                      (y1 (if (int< (rest b) (rest a)) (rest a) (rest b))))
+                  (List for-each
+                    (fn (_ y) (List for-each (fn (_ x) (%bx-plot! m x y c)) (List range x0 (int+ x1 1))))
+                    (List range y0 (int+ y1 1)))))))
+          ())))))
 
 ; POINT(X, Y): the pixel's attribute, -1 off the screen; ?FC in text mode,
 ; as PC-BASIC documents it.  The last point is kept (POINT).
@@ -2589,6 +2666,7 @@
       ((eq? tag (lit color)) (%bx-color m (List second st) (List third st)))
       ((eq? tag (lit screen-mode)) (%bx-screen-mode m (List second st) (List third st)))
       ((eq? tag (lit pset)) (%bx-pset m (List ref 1 st) (List ref 2 st) (List ref 3 st) (List ref 4 st) (List ref 5 st)))
+      ((eq? tag (lit line)) (%bx-gline m (List ref 1 st) (List ref 2 st) (List ref 3 st) (List ref 4 st)))
       ((eq? tag (lit beep)) (%bx-beep m))
       ((eq? tag (lit sound)) (%bx-sound m (List second st) (List third st)))
       ((eq? tag (lit play)) (%bx-play m (List second st)))

@@ -785,6 +785,32 @@
           (let ((a (basic-parse-expr d (rest at))))
             (pair (list (List append (pair (lit pset) (first p)) (list (first a) preset))) (rest a))))))))
 
+; A name token NAME at TS
+(def %bp-name-is?
+  (fn (_ ts name)
+    (and (not (null? ts)) (eq? (first (first ts)) (lit name)) (str=? (List second (first ts)) name))))
+
+; LINE [[STEP] (X1, Y1)] - [STEP] (X2, Y2) [, [ATTR] [, B[F]]] as (line
+; FROM TO ATTR BOX), FROM nil for the last point, each point (STEP? X Y),
+; ATTR nil when not given, BOX nil, b or bf (GLINE, SCAN1, ATRSCN)
+(def %bp-line
+  (fn (_ d ts)
+    (let ((from (if (%bp-kw? ts "-") (pair () ts) (%bp-point d ts))))
+      (let ((to (%bp-point d (if (%bp-kw? (rest from) "-") (rest (rest from)) (%bp-fail)))))
+        (let ((at (rest to))
+              (line (fn (_ attr box ts) (pair (list (list (lit line) (first from) (first to) attr box)) ts))))
+          (if (%bp-end? at) (line () () at)
+            (let ((after (%bp-expect-c at ",")))
+              (let ((a (if (%bp-c? after ",") (pair () after) (basic-parse-expr d after))))
+                (let ((ts (rest a)))
+                  (if (%bp-end? ts) (line (first a) () ts)
+                    (let ((ts (%bp-expect-c ts ",")))
+                      (match
+                        ((%bp-name-is? ts "BF") (line (first a) (lit bf) (rest ts)))
+                        ((and (%bp-name-is? ts "B") (%bp-name-is? (rest ts) "F")) (line (first a) (lit bf) (rest (rest ts))))
+                        ((%bp-name-is? ts "B") (line (first a) (lit b) (rest ts)))
+                        (#t (%bp-fail))))))))))))))
+
 ; WIDTH #N, W as (width-file N W); WIDTH LPRINT W as (width-lpt W); else
 ; WIDTH [X] [, [Y]] as (width X Y BADX BADY), X a screen width or a
 ; device's name, Y a height or a device's width, each nil when not given.
@@ -1017,6 +1043,7 @@
                     (let ((got (%bp-target d (rest file))))
                       (pair (list (list (lit line-input-file) (first file) (first got))) (rest got)))))
                 ((and (str=? word "LINE") (%bp-kw? ts "INPUT")) (%bp-line-input d (rest ts)))
+                ((and (str=? word "LINE") (d get-or #f (lit graphics))) (%bp-line d ts))
                 ; WRITE, or WRITE #N, to a file: (write FORMULAS N)
                 ((str=? word "WRITE")
                   (let ((file (if (%bp-file? d ts) (%bp-file-comma d ts) (pair () ts))))
