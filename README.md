@@ -198,7 +198,7 @@ way (`lib/basic/gwbasic.x`), run by the same machine with
   source; the terminal gets the matching colour escapes, and
   `SCREEN(Y,X,1)` reads a cell's attribute. A terminal has no border, so
   the border colour is checked and kept but shows nothing.
-- **Graphics.** `SCREEN`, `PSET`, `PRESET` and `POINT`, as GENGRP.ASM runs
+- **Graphics.** `SCREEN`, `PSET`, `PRESET`, `POINT` and `LINE`, as GENGRP.ASM runs
   them. GW-BASIC hands a graphics screen to machine code that isn't in the
   source, so the modes are IBM's as PC-BASIC documents them: `SCREEN 1`,
   320 by 200 pixels in 4 attributes with 40 columns of text, and `SCREEN
