@@ -572,6 +572,9 @@
       (lit screen-attr) 7
       ; BEEP and SOUND, their notes kept (DONOTE)
       (lit sound) #t
+      ; SCREEN 1 and 2 and their pixels kept (basic/pixels), as IBM's are
+      ; documented (PC-BASIC's SCREEN)
+      (lit graphics) (list (list 1 320 200 3 40) (list 2 640 200 1 80))
       (lit array-size) 11
       (lit fold-case) #t
       (lit error-text) (fn (_ code) (%gw-error-texts get-or "Unprintable error" (%gw-error-number code)))

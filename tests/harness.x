@@ -25,6 +25,7 @@
   m86-cint m86-floor m86-neg)
 (import basic/exec basic-machine basic-boot basic-type basic-auto-break!)
 (import basic/crt crt-rows crt-line-bytes)
+(import basic/pixels pixels-at)
 (import basic/cli basic-cli basic-fold-case-setting)
 (import basic/term basic-term-out basic-term-zeros)
 
@@ -143,6 +144,17 @@
       (List for-each
         (fn (_ note) (basic-term-out (Str8 join " " (List map num note))) (basic-term-out "\n"))
         ((%basic-last get (lit machine)) get-or () (lit notes))))))
+
+; The last machine's pixels from X0, Y0 to X1, Y1, a row each, each
+; pixel's attribute a digit, and a | after each row
+(def %gw-pixels-shown
+  (fn (_ x0 y0 x1 y1)
+    (let ((p ((%basic-last get (lit machine)) get (lit pixels))))
+      (List for-each
+        (fn (_ y)
+          (basic-term-out (Str8 join "" (List map (fn (_ x) (Str8 str (pixels-at p x y))) (List range x0 (int+ x1 1)))))
+          (basic-term-out "|\n"))
+        (List range y0 (int+ y1 1))))))
 
 ; The machine the last text was typed into
 (def %basic-last (Dict make))

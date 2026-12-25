@@ -198,7 +198,7 @@
         (pair "STRING$" (list 2)) (pair "INSTR" (list 2 3))
         (pair "MKI$" (list 1)) (pair "MKS$" (list 1)) (pair "MKD$" (list 1))
         (pair "CVI" (list 1)) (pair "CVS" (list 1)) (pair "CVD" (list 1))
-        (pair "EOF" (list 1)) (pair "LOC" (list 1)) (pair "LOF" (list 1)) (pair "LPOS" (list 1)) (pair "SCREEN" (list 2 3))))
+        (pair "EOF" (list 1)) (pair "LOC" (list 1)) (pair "LOF" (list 1)) (pair "LPOS" (list 1)) (pair "SCREEN" (list 2 3)) (pair "POINT" (list 2))))
 
 (def %bp-primary
   (fn (_ d ts)
@@ -765,6 +765,26 @@
     (let ((got (%bp-scnints d ts n)))
       (pair (list (list tag (first got) (List second got))) (List third got)))))
 
+; A point, [STEP] (X, Y), as (STEP? X Y) and the tokens after (SCAND)
+(def %bp-point
+  (fn (_ d ts)
+    (let ((step (%bp-kw? ts "STEP")))
+      (let ((x (basic-parse-expr d (%bp-expect-c (if step (rest ts) ts) "("))))
+        (let ((y (basic-parse-expr d (%bp-expect-c (rest x) ","))))
+          (pair (list step (first x) (first y)) (%bp-expect-c (rest y) ")")))))))
+
+; PSET [STEP] (X, Y) [, ATTR] as (pset STEP? X Y ATTR PRESET?), ATTR nil
+; when not given, a comma after the point with none after it as well
+; (PSETC, ATRENT)
+(def %bp-pset
+  (fn (_ d ts preset)
+    (let ((p (%bp-point d ts)))
+      (let ((at (rest p)))
+        (if (or (%bp-end? at) (%bp-c? (%bp-expect-c at ",") ","))
+          (pair (list (List append (pair (lit pset) (first p)) (list () preset))) (if (%bp-end? at) at (rest at)))
+          (let ((a (basic-parse-expr d (rest at))))
+            (pair (list (List append (pair (lit pset) (first p)) (list (first a) preset))) (rest a))))))))
+
 ; WIDTH #N, W as (width-file N W); WIDTH LPRINT W as (width-lpt W); else
 ; WIDTH [X] [, [Y]] as (width X Y BADX BADY), X a screen width or a
 ; device's name, Y a height or a device's width, each nil when not given.
@@ -1034,6 +1054,8 @@
                 ((and (str=? word "CLS") (d get-or #f (lit screen))) (%bp-scnint-statement d ts (lit cls) 1))
                 ((and (str=? word "LOCATE") (d get-or #f (lit screen))) (%bp-scnint-statement d ts (lit locate) 5))
                 ((and (str=? word "COLOR") (d get-or #f (lit screen))) (%bp-scnint-statement d ts (lit color) 3))
+                ((and (str=? word "SCREEN") (d get-or #f (lit graphics))) (%bp-scnint-statement d ts (lit screen-mode) 4))
+                ((and (or (str=? word "PSET") (str=? word "PRESET")) (d get-or #f (lit graphics))) (%bp-pset d ts (str=? word "PRESET")))
                 ((and (str=? word "BEEP") (d get-or #f (lit sound))) (pair (list (list (lit beep))) ts))
                 ((and (str=? word "PLAY") (d get-or #f (lit sound)))
                   (let ((e (basic-parse-expr d ts))) (pair (list (list (lit play) (first e))) (rest e))))
