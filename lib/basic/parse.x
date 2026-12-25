@@ -811,6 +811,26 @@
                         ((%bp-name-is? ts "B") (line (first a) (lit b) (rest ts)))
                         (#t (%bp-fail))))))))))))))
 
+; CIRCLE [STEP] (X, Y), R [, [ATTR] [, [START] [, [END] [, ASPECT]]]] as
+; (circle POINT R ATTR START END ASPECT), each nil when not given: at the
+; statement's end, or with a comma after the one before it (ATRSCN,
+; CGTCNT).  A comma with nothing after it is ?SN.
+(def %bp-circle
+  (fn (_ d ts)
+    (let ((p (%bp-point d ts)))
+      (let ((r (basic-parse-expr d (%bp-expect-c (rest p) ","))))
+        (let ((go (fn (self ts n got)
+                    (match
+                      ((int= n 0) (pair got ts))
+                      ((%bp-end? ts) (self ts (int- n 1) (List append got (list ()))))
+                      (#t
+                        (let ((ts (%bp-expect-c ts ",")))
+                          (if (%bp-c? ts ",") (self ts (int- n 1) (List append got (list ())))
+                            (let ((e (basic-parse-expr d ts)))
+                              (self (rest e) (int- n 1) (List append got (list (first e))))))))))))
+          (let ((args (go (rest r) 4 ())))
+            (pair (list (List append (list (lit circle) (first p) (first r)) (first args))) (rest args))))))))
+
 ; WIDTH #N, W as (width-file N W); WIDTH LPRINT W as (width-lpt W); else
 ; WIDTH [X] [, [Y]] as (width X Y BADX BADY), X a screen width or a
 ; device's name, Y a height or a device's width, each nil when not given.
@@ -1083,6 +1103,7 @@
                 ((and (str=? word "COLOR") (d get-or #f (lit screen))) (%bp-scnint-statement d ts (lit color) 3))
                 ((and (str=? word "SCREEN") (d get-or #f (lit graphics))) (%bp-scnint-statement d ts (lit screen-mode) 4))
                 ((and (or (str=? word "PSET") (str=? word "PRESET")) (d get-or #f (lit graphics))) (%bp-pset d ts (str=? word "PRESET")))
+                ((and (str=? word "CIRCLE") (d get-or #f (lit graphics))) (%bp-circle d ts))
                 ((and (str=? word "BEEP") (d get-or #f (lit sound))) (pair (list (list (lit beep))) ts))
                 ((and (str=? word "PLAY") (d get-or #f (lit sound)))
                   (let ((e (basic-parse-expr d ts))) (pair (list (list (lit play) (first e))) (rest e))))

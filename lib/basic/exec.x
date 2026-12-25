@@ -1945,6 +1945,95 @@
                     (List range y0 (int+ y1 1)))))))
           ())))))
 
+; CIRCLE [STEP] (X, Y), R [, [ATTR] [, [START] [, [END] [, ASPECT]]]]
+; (CIRCLE, CIRCLP, CPLOT8, CGTCNT), in 16-bit words as the 8086 does it.
+; R is CINT'd; N, the points in an eighth, is R * SQR(2)/2 CINT'd, and an
+; angle is a count of points from the right, 8N the whole way round: its
+; size over 2 * PI times 8N, ?FC past the whole; a negative one draws a
+; line to the centre from its end.  START 0 and END the last word when not
+; given; with END below START the arc outside them is drawn.  ASPECT
+; scales Y, or past 1 its inverse scales X, as a fraction of 256 (SCALE).
+; Not given, it is the mode's 4 * ROWS / (3 * COLS) as PC-BASIC computes
+; it, GTASPC being the OEM's.  The last point is the centre.
+(def %bx-circle
+  (fn (_ m at r attr start end aspect)
+    (let ((c (%bx-point-at m (first at) (List second at) (List third at)))
+          (k (fn (_ key) (%bx-kit m key)))
+          (word (fn (_ n) (int& n 65535))))
+      (let ((single (fn (_ v) ((k (lit fit)) 4 v)))
+            (integer (k (lit integer)))
+            (mul (k (lit mul)))
+            (from (fn (_ bytes) ((k (lit from-bytes)) 4 bytes))))
+        (let ((whole (fn (_ n) (single ((k (lit int)) n))))
+              (past-one (fn (_ v) (int< 0 ((k (lit cmp)) v (single ((k (lit int)) 1)))))))
+          (let ((r (integer (%bx-number (%bx-eval m r)))))
+            ; SQR(2)/2 and 1/(2*PI) as MOVRI loads them, the exponent last
+            (let ((n (word (integer (mul (whole r) (from (list 243 4 53 128))))))
+                  (a (%bx-attr m attr #f)))
+              (let ((count (fn (_ e default)
+                             (if (null? e) (pair default #f)
+                               (let ((v (single (%bx-number (%bx-eval m e)))))
+                                 (let ((neg (int< ((k (lit cmp)) v (k (lit zero))) 0)))
+                                   (let ((f (mul (if neg ((k (lit abs)) v) v) (from (list 131 249 34 126)))))
+                                     (when (past-one f) (%bx-fail "FC"))
+                                     (pair (word (integer (mul f (whole (%bx-word-wrap (int* n 8)))))) neg))))))))
+                (let ((s (count start 0)))
+                  (let ((e (count end 65535)) (g (%bx-graphics-mode m)))
+                    (let ((v (if (null? aspect)
+                               ((k (lit div)) (whole (int* 4 (List third g))) (whole (int* 3 (List second g))))
+                               (single (%bx-number (%bx-eval m aspect))))))
+                      (let ((scale-x (past-one v)))
+                        (let ((w (word (integer (mul (if scale-x ((k (lit div)) (whole 1) v) v) (whole 256))))))
+                          (%bx-circle-draw m c (word (int* 2 r)) n a s e scale-x (int& w 255) (int>> w 8)))))))))))))))
+
+; CIRCLE's points from the centre C, X the radius doubled, N the points in
+; an eighth, START and END (COUNT . LINE?) and the aspect's bytes LO and HI
+(def %bx-circle-draw
+  (fn (_ m c x n a start end scale-x lo hi)
+    (let ((word (fn (_ v) (int& v 65535)))
+          (swap (int< (first end) (first start)))
+          (pixels (m get (lit pixels))))
+      (let ((s (if swap (first end) (first start))) (e (if swap (first start) (first end)))
+            (ls (if swap (rest end) (rest start))) (le (if swap (rest start) (rest end)))
+            (scale (fn (_ v) (match ((not (int= lo 0)) (int& (int>> (int+ (int* v lo) 128) 8) 65535)) ((int= hi 0) 0) (#t v)))))
+        (let ((point (fn (_ dx dy pc)
+                       (let ((p (pair (%bx-word-wrap (int+ (first c) dx)) (%bx-word-wrap (int+ (rest c) dy))))
+                             (pc (word pc)))
+                         (let ((how (match
+                                      ((int= s pc) (if ls (lit line) (lit plot)))
+                                      ((int< pc s) (if swap (lit plot) ()))
+                                      ((int= e pc) (if le (lit line) (lit plot)))
+                                      ((int< pc e) (if swap () (lit plot)))
+                                      (#t (if swap (lit plot) ())))))
+                           (match
+                             ((eq? how (lit line)) (%bx-draw-line m p c a))
+                             ((and (eq? how (lit plot)) (pixels-in? pixels (first p) (rest p))) (%bx-plot! m (first p) (rest p) a))
+                             (#t ())))))))
+          (let ((eight (fn (_ hx hy)
+                         (let ((p (if scale-x (scale hx) hx)) (q (if scale-x hy (scale hy)))
+                               (cc (if scale-x (scale hy) hy)) (d (if scale-x hx (scale hx))))
+                           (point p (int- 0 q) hy)
+                           (point (int- 0 cc) (int- 0 d) (int+ hy (int* 2 n)))
+                           (point (int- 0 p) q (int+ hy (int* 4 n)))
+                           (point cc d (int+ hy (int* 6 n)))
+                           (point cc (int- 0 d) (int- (int* 2 n) hy))
+                           (point (int- 0 p) (int- 0 q) (int- (int* 4 n) hy))
+                           (point (int- 0 cc) d (int- (int* 6 n) hy))
+                           (point p q (int- (int* 8 n) hy))))))
+            ; Y and X doubled, a bit for rounding; the sum of 2Y + 1 each
+            ; step, X down one and the sum down 2X - 1 when it is not
+            ; negative; the eight points at each even Y, until Y reaches X
+            (let ((go (fn (self x y sum)
+                        (let ((even (int= (int& y 1) 0)))
+                          (when even (eight (int>> (word (int+ x 1)) 1) (int>> (int+ y 1) 1)))
+                          (unless (and even (not (int< y x)))
+                            (let ((sum (word (int+ sum (int+ (int* 2 y) 1)))))
+                              (let ((down (int< sum 32768)))
+                                (self (if down (word (int- x 1)) x) (word (int+ y 1))
+                                      (if down (word (int- sum (int- (int* 2 x) 1))) sum)))))))))
+              (go x 0 0)
+              ())))))))
+
 ; POINT(X, Y): the pixel's attribute, -1 off the screen; ?FC in text mode,
 ; as PC-BASIC documents it.  The last point is kept (POINT).
 (def %bx-point
@@ -2667,6 +2756,7 @@
       ((eq? tag (lit screen-mode)) (%bx-screen-mode m (List second st) (List third st)))
       ((eq? tag (lit pset)) (%bx-pset m (List ref 1 st) (List ref 2 st) (List ref 3 st) (List ref 4 st) (List ref 5 st)))
       ((eq? tag (lit line)) (%bx-gline m (List ref 1 st) (List ref 2 st) (List ref 3 st) (List ref 4 st)))
+      ((eq? tag (lit circle)) (apply %bx-circle (pair m (rest st))))
       ((eq? tag (lit beep)) (%bx-beep m))
       ((eq? tag (lit sound)) (%bx-sound m (List second st) (List third st)))
       ((eq? tag (lit play)) (%bx-play m (List second st)))
