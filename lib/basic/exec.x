@@ -2034,6 +2034,91 @@
               (go x 0 0)
               ())))))))
 
+; PAINT [STEP] (X, Y) [, [ATTR] [, BORDER]] (PAINT): ATTR as PSET's,
+; BORDER ATTR when not given, else read as ATTR is, as PC-BASIC documents
+; it (PNTINI being the OEM's); ?FC with the point off the screen (CHKRNG).
+; The last point is the point.
+(def %bx-paint
+  (fn (_ m at attr border)
+    (let ((p (%bx-point-at m (first at) (List second at) (List third at))))
+      (let ((a (%bx-attr m attr #f)))
+        (let ((b (if (null? border) a (%bx-attr m border #f))) (pixels (m get (lit pixels))))
+          (unless (pixels-in? pixels (first p) (rest p)) (%bx-fail "FC"))
+          (%bx-fill m pixels a b (first p) (rest p))
+          ())))))
+
+; The fill from X, Y in A up to B, as PAINT's loop runs it: a queue of
+; entries (X Y COUNT UP?), each the left end of a run painted on the row
+; beside it and the run's length.  A row is scanned right from X, passing
+; over up to COUNT - 1 of B, then painted right to B or the edge, then left
+; from where it began (SCANR, SCANL, the OEM's, as the loop reads them).
+; A run with a pixel changed queues the row beyond it; the row it came
+; from gets an entry for a run past its ends by 2 or more (the overhangs),
+; and the rest of the COUNT is scanned on to the right.
+(def %bx-fill
+  (fn (_ m pixels a b x0 y0)
+    (let ((cols (pixels-cols pixels)) (rows (pixels-rows pixels)))
+      (let ((border? (fn (_ x y) (int= (pixels-at pixels x y) b)))
+            (paint! (fn (_ x y) (if (int= (pixels-at pixels x y) a) #f (do (%bx-plot! m x y a) #t)))))
+        ; to the right: (END SKIP MOVED CHANGED? START)
+        (let ((scan-right
+                (fn (_ x y skip)
+                  (let ((run (fn (self x n changed start skip)
+                               (if (and (int< x cols) (not (border? x y)))
+                                 (let ((c (paint! x y))) (self (int+ x 1) (int+ n 1) (or c changed) start skip))
+                                 (list x skip n changed start)))))
+                    (let ((pass (fn (self x skip)
+                                  (match
+                                    ((not (int< x cols)) (list x skip 0 #f x))
+                                    ((border? x y)
+                                      (let ((skip (int- skip 1))) (if (int= skip 0) (list x 0 0 #f x) (self (int+ x 1) skip))))
+                                    (#t (run x 0 #f x skip))))))
+                      (pass x skip)))))
+              ; to the left of START: (LEFTMOST MOVED CHANGED?)
+              (scan-left
+                (fn (_ start y)
+                  (let ((go (fn (self x changed)
+                              (if (and (not (int< x 0)) (not (border? x y)))
+                                (let ((c (paint! x y))) (self (int- x 1) (or c changed)))
+                                (list (int+ x 1) (int- (int- start 1) x) changed)))))
+                    (go (int- start 1) #f)))))
+          ; the row Y from X: the entries it queues
+          (let ((row (fn (_ x y count up)
+                       (let ((r (scan-right x y count)))
+                         (if (int= (List third r) 0) ()
+                           (let ((l (scan-left (List ref 4 r) y)))
+                             (let ((left (first l)) (lm (List second l)))
+                               (let ((acc (List append
+                                            (if (and (List third l) (int< 1 lm)) (list (list left y lm (not up))) ())
+                                            (if (or (List third l) (List ref 3 r)) (list (list left y (int+ (List third r) lm) up)) ())))
+                                     (on (fn (self cur skip moved acc)
+                                           (let ((rem (int- skip moved)))
+                                             (match
+                                               ((int= rem 0) acc)
+                                               ((int< rem 0)
+                                                 (let ((o (int- (int- 0 rem) 1)))
+                                                   (if (int< o 1) acc (List append acc (list (list (int- cur o) y o (not up)))))))
+                                               (#t
+                                                 (let ((r (scan-right cur y rem)))
+                                                   (if (int= (List third r) 0) acc
+                                                     (self (first r) (List second r) (List third r)
+                                                       (if (List ref 3 r) (List append acc (list (list (List ref 4 r) y (List third r) up))) acc))))))))))
+                                 (on (first r) (List second r) (List third r) acc)))))))))
+            (let ((entry (fn (_ e)
+                           (let ((y (if (List ref 3 e) (int- (List second e) 1) (int+ (List second e) 1))))
+                             (if (and (not (int< y 0)) (int< y rows)) (row (first e) y (List third e) (List ref 3 e)) ())))))
+              (let ((r (scan-right x0 y0 1)))
+                (unless (int= (List third r) 0)
+                  (let ((l (scan-left (List ref 4 r) y0)))
+                    (let ((first-entry (list (first l) y0 (int+ (List third r) (List second l)))))
+                      (let ((go (fn (self front back)
+                                  (match
+                                    ((not (null? front))
+                                      (self (rest front) (List append (List reverse (entry (first front))) back)))
+                                    ((not (null? back)) (self (List reverse back) ()))
+                                    (#t ())))))
+                        (go (pair (List append first-entry (list #f)) (entry (List append first-entry (list #t)))) ())))))))))))))
+
 ; POINT(X, Y): the pixel's attribute, -1 off the screen; ?FC in text mode,
 ; as PC-BASIC documents it.  The last point is kept (POINT).
 (def %bx-point
@@ -2757,6 +2842,7 @@
       ((eq? tag (lit pset)) (%bx-pset m (List ref 1 st) (List ref 2 st) (List ref 3 st) (List ref 4 st) (List ref 5 st)))
       ((eq? tag (lit line)) (%bx-gline m (List ref 1 st) (List ref 2 st) (List ref 3 st) (List ref 4 st)))
       ((eq? tag (lit circle)) (apply %bx-circle (pair m (rest st))))
+      ((eq? tag (lit paint)) (apply %bx-paint (pair m (rest st))))
       ((eq? tag (lit beep)) (%bx-beep m))
       ((eq? tag (lit sound)) (%bx-sound m (List second st) (List third st)))
       ((eq? tag (lit play)) (%bx-play m (List second st)))
