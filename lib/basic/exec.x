@@ -49,7 +49,7 @@
   crt-write!)
 (import basic/pixels pixels-make pixels-cols pixels-rows pixels-clear! pixels-in? pixels-at pixels-set!)
 (import basic/parse basic-parse-line basic-parse-expr basic-parse-value basic-items basic-parse-common)
-(import basic/mml mml-run mml-fetch mml-fetchz mml-back! mml-number mml-execute!)
+(import basic/mml mml-run mml-fetch mml-fetchz mml-back! mml-number mml-execute! mml-scan)
 (import basic/mem
   mem-peek mem-poke! mem-word mem-word! mem-write! mem-read mem-make mem-at mem-clear! mem-string!
   mem-free mem-program! mem-var mem-var! mem-array-new! mem-array-erase! mem-element mem-falloc!
@@ -203,7 +203,7 @@
     (m set! (lit base) 0)
     (m set! (lit option) #f)
     (%bx-sound-init! m)
-    (%bx-graphics-home! m)
+    (%bx-graphics-reset! m)
     (when ((m get (lit numbers)) get-or #f (lit rnd-clear))
       (m set! (lit rnd) (%bx-kit m (lit rnd-seed))))
     ; ON ERROR's line (ONELIN), whether its routine is running (ONEFLG),
@@ -1829,6 +1829,7 @@
                 (let ((cols (List second g)) (rows (List third g)))
                   (m set! (lit pixels) (pixels-make cols rows))
                   (%bx-graphics-home! m)
+                  (m set! (lit attr) (List ref 3 g))
                   (%bx-screen-width! m (List ref 4 g))))
               (%bx-drawn m (lit mode) mode (if (null? g) 0 (List second g)) (if (null? g) 0 (List third g)))
               (crt-clear! (m get (lit crt)))
@@ -1844,6 +1845,22 @@
       (unless (null? g)
         (m set! (lit gx) (int/ (List second g) 2))
         (m set! (lit gy) (int/ (List third g) 2))))))
+
+; CLEAR's graphics (GRPRST): DRAW's scale and angle 0, the last point at
+; the middle and the attribute the mode's highest
+(def %bx-graphics-reset!
+  (fn (_ m)
+    (m set! (lit draw-scale) 0)
+    (m set! (lit draw-angle) 0)
+    (%bx-graphics-home! m)
+    (let ((g (%bx-graphics-mode m))) (m set! (lit attr) (if (null? g) 0 (List ref 3 g))))))
+
+; The mode G's aspect as a single, 4 * ROWS / (3 * COLS) as PC-BASIC
+; computes it, GTASPC being the OEM's
+(def %bx-screen-aspect
+  (fn (_ m g)
+    (let ((whole (fn (_ n) ((%bx-kit m (lit fit)) 4 ((%bx-kit m (lit int)) n)))))
+      ((%bx-kit m (lit div)) (whole (int* 4 (List third g))) (whole (int* 3 (List second g)))))))
 
 ; N as 16 bits with a sign, as ADD leaves a coordinate
 (def %bx-word-wrap
@@ -1868,7 +1885,7 @@
 (def %bx-pset
   (fn (_ m step x y attr preset)
     (let ((p (%bx-point-at m step x y)))
-      (let ((a (%bx-attr m attr preset)) (pixels (m get (lit pixels))))
+      (let ((a (%bx-attr! m attr preset)) (pixels (m get (lit pixels))))
         (when (pixels-in? pixels (first p) (rest p)) (%bx-plot! m (first p) (rest p) a))
         ()))))
 
@@ -1881,6 +1898,12 @@
       (when (null? g) (%bx-fail "FC"))
       (let ((top (List ref 3 g)))
         (match ((null? a) (if preset 0 top)) ((int< top a) top) (#t a))))))
+
+; The attribute as %bx-attr reads it, made the current one (SETATR's
+; ATRBYT), the one DRAW draws in
+(def %bx-attr!
+  (fn (_ m attr preset)
+    (let ((a (%bx-attr m attr preset))) (m set! (lit attr) a) a)))
 
 (def %bx-plot!
   (fn (_ m x y a)
@@ -1926,7 +1949,7 @@
   (fn (_ m from to attr box)
     (let ((a (if (null? from) (pair (m get (lit gx)) (m get (lit gy))) (%bx-point-at m (first from) (List second from) (List third from)))))
       (let ((b (%bx-point-at m (first to) (List second to) (List third to))))
-        (let ((c (%bx-attr m attr #f)))
+        (let ((c (%bx-attr! m attr #f)))
           (match
             ((null? box) (%bx-draw-line m a b c))
             ((eq? box (lit b))
@@ -1969,7 +1992,7 @@
           (let ((r (integer (%bx-number (%bx-eval m r)))))
             ; SQR(2)/2 and 1/(2*PI) as MOVRI loads them, the exponent last
             (let ((n (word (integer (mul (whole r) (from (list 243 4 53 128))))))
-                  (a (%bx-attr m attr #f)))
+                  (a (%bx-attr! m attr #f)))
               (let ((count (fn (_ e default)
                              (if (null? e) (pair default #f)
                                (let ((v (single (%bx-number (%bx-eval m e)))))
@@ -1980,7 +2003,7 @@
                 (let ((s (count start 0)))
                   (let ((e (count end 65535)) (g (%bx-graphics-mode m)))
                     (let ((v (if (null? aspect)
-                               ((k (lit div)) (whole (int* 4 (List third g))) (whole (int* 3 (List second g))))
+                               (%bx-screen-aspect m g)
                                (single (%bx-number (%bx-eval m aspect))))))
                       (let ((scale-x (past-one v)))
                         (let ((w (word (integer (mul (if scale-x ((k (lit div)) (whole 1) v) v) (whole 256))))))
@@ -2041,7 +2064,7 @@
 (def %bx-paint
   (fn (_ m at attr border)
     (let ((p (%bx-point-at m (first at) (List second at) (List third at))))
-      (let ((a (%bx-attr m attr #f)))
+      (let ((a (%bx-attr! m attr #f)))
         (let ((b (if (null? border) a (%bx-attr m border #f))) (pixels (m get (lit pixels))))
           (unless (pixels-in? pixels (first p) (rest p)) (%bx-fail "FC"))
           (%bx-fill m pixels a b (first p) (rest p))
@@ -2319,13 +2342,99 @@
 ; PLAY E: the string E run as PLAY's commands (PLAYS, MACLNG), =NAME; an
 ; integer (FRCINT) and X NAME; a string (FRESTR)
 (def %bx-play
-  (fn (_ m e)
+  (fn (_ m e) (%bx-mml-run m e (%bx-play-table m))))
+
+; The string E run as TABLE's commands (MACLNG), =NAME; an integer
+; (FRCINT) and X NAME; a string (FRESTR)
+(def %bx-mml-run
+  (fn (_ m e table)
     (let ((v (%bx-eval m e)))
       (when (pair? v) (%bx-fail "TM"))
-      (mml-run (%bx-string v) (%bx-play-table m)
+      (mml-run (%bx-string v) table
         (fn (_ name) ((%bx-kit m (lit integer)) (%bx-number (%bx-named-value m name))))
         (fn (_ name) (let ((s (%bx-named-value m name))) (when (pair? s) (%bx-fail "TM")) (%bx-string s))))
       ())))
+
+; DRAW E: the string E run as DRAW's commands (DRAW, DRWTAB, MACLNG);
+; ?FC in text mode
+(def %bx-draw
+  (fn (_ m e)
+    (when (null? (%bx-graphics-mode m)) (%bx-fail "FC"))
+    (%bx-mml-run m e (%bx-draw-table m))))
+
+; DRAW's commands, each move from the last point in the current attribute,
+; B before it not drawing and N not moving the last point (DRWFLG).
+; U D L R E F G H N: N along an axis or both, 1 when not given, times
+; the scale over 4 truncated (DSCLDE), turned by the angle: A 1 and 3 a
+; quarter turn with X times the mode's aspect and Y over it as fractions
+; of 256 (GOSCAL, the modes' aspects below 1), A 2 and 3 both negated.
+; M X,Y moves to X,Y, or by it with a sign before X, the scale and angle
+; not applied to the first.  A 0 to 3, S 0 to 255 (0 as 4) and C the
+; attribute each need a number, ?FC else; A and C read its low byte.
+(def %bx-draw-table
+  (fn (_ m)
+    (let ((flags (Dict make))
+          (need (fn (_ given) (unless given (%bx-fail "FC"))))
+          (g (%bx-graphics-mode m)))
+      (flags set! (lit b) #f)
+      (flags set! (lit n) #f)
+      (let ((go! (fn (_ x y)
+                   (unless (flags get (lit b))
+                     (%bx-draw-line m (pair x y) (pair (m get (lit gx)) (m get (lit gy))) (m get (lit attr))))
+                   (unless (flags get (lit n))
+                     (m set! (lit gx) x)
+                     (m set! (lit gy) y))
+                   (flags set! (lit b) #f)
+                   (flags set! (lit n) #f)))
+            (scaled (fn (_ v)
+                      (let ((s (m get (lit draw-scale))))
+                        (if (int= s 0) v
+                          (let ((p (%bx-word-wrap (int* v s))))
+                            (if (int< p 0) (int- 0 (int/ (int- 0 p) 4)) (int/ p 4)))))))
+            (by (fn (_ v f)
+                  (let ((s (fn (_ v) (if (int= f 0) 0 (int& (int>> (int+ (int* v f) 128) 8) 65535)))))
+                    (if (int< v 0) (int- 0 (s (int- 0 v))) (s v))))))
+        (let ((move (fn (_ dx dy)
+                      (let ((dx (scaled dx)) (dy (scaled dy)) (angle (m get (lit draw-angle))))
+                        (let ((turned
+                                (if (int= (int& angle 1) 0) (pair dx dy)
+                                  (let ((v (%bx-screen-aspect m g)) (k (fn (_ key) (%bx-kit m key))))
+                                    (let ((a (int& ((k (lit integer)) ((k (lit mul)) v ((k (lit fit)) 4 ((k (lit int)) 256)))) 65535))
+                                          (inv (int& ((k (lit integer)) ((k (lit div)) ((k (lit fit)) 4 ((k (lit int)) 256)) v)) 65535)))
+                                      (let ((hi (int>> inv 8)))
+                                        (pair (%bx-word-wrap (int+ (int* dy (if (int= hi 0) 256 hi)) (by dy (int& inv 255))))
+                                              (int- 0 (by dx (int& a 255))))))))))
+                          (let ((x (if (int= (int& angle 2) 0) (first turned) (int- 0 (first turned))))
+                                (y (if (int= (int& angle 2) 0) (rest turned) (int- 0 (rest turned)))))
+                            (go! (%bx-word-wrap (int+ (m get (lit gx)) x)) (%bx-word-wrap (int+ (m get (lit gy)) y))))))))
+              (signed (fn (_ n) (%bx-word-wrap n))))
+          (let ((step (fn (_ c fx fy)
+                        (pair c (pair #t (fn (_ st c n given) (let ((n (signed n))) (move (int* fx n) (int* fy n)))))))))
+            (list
+              (step 85 0 -1) (step 68 0 1) (step 76 -1 0) (step 82 1 0)
+              (step 69 1 -1) (step 70 1 1) (step 71 -1 1) (step 72 -1 -1)
+              (pair 77 (pair #f (fn (_ st c n given)
+                                  (let ((b (mml-fetchz st)))
+                                    (mml-back! st)
+                                    (let ((x (signed (mml-scan st))))
+                                      (unless (int= (mml-fetchz st) 44) (%bx-fail "FC"))
+                                      (let ((y (signed (mml-scan st))))
+                                        (if (or (int= b 43) (int= b 45)) (move x y) (go! x y))))))))
+              (pair 65 (pair #t (fn (_ st c n given)
+                                  (need given)
+                                  (when (int< 3 (int& n 255)) (%bx-fail "FC"))
+                                  (m set! (lit draw-angle) (int& n 255)))))
+              (pair 66 (pair #f (fn (_ st c n given) (flags set! (lit b) #t))))
+              (pair 78 (pair #f (fn (_ st c n given) (flags set! (lit n) #t))))
+              (pair 88 (pair #f mml-execute!))
+              (pair 67 (pair #t (fn (_ st c n given)
+                                  (need given)
+                                  (let ((a (int& n 255)) (top (List ref 3 g)))
+                                    (m set! (lit attr) (if (int< top a) top a))))))
+              (pair 83 (pair #t (fn (_ st c n given)
+                                  (need given)
+                                  (when (int< 255 n) (%bx-fail "FC"))
+                                  (m set! (lit draw-scale) n))))))))))))
 
 ; SCREEN(Y, X [, Z]): the character at line Y and column X, each from 1,
 ; ?FC past the screen; with Z not 0 its attribute
@@ -2846,6 +2955,7 @@
       ((eq? tag (lit beep)) (%bx-beep m))
       ((eq? tag (lit sound)) (%bx-sound m (List second st) (List third st)))
       ((eq? tag (lit play)) (%bx-play m (List second st)))
+      ((eq? tag (lit draw)) (%bx-draw m (List second st)))
       ((eq? tag (lit llist)) (%bx-to-printer m (fn (_) (%bx-list m (List second st) (List third st)))))
       ((eq? tag (lit clear)) (%bx-clear! m))
       ((eq? tag (lit def)) (%bx-def m st))
