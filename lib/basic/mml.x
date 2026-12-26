@@ -92,6 +92,9 @@
       ((int= b 45) (int& (int- 65536 (self st (mml-fetchz st))) 65535))
       (#t (mml-number st b)))))
 
+; The next value (VALSCN)
+(def mml-scan (fn (_ st) (%mml-value st (mml-fetchz st))))
+
 ; X NAME;: the string variable NAME's bytes read next, then the rest of
 ; this string (MCLXEQ)
 (def mml-execute!
@@ -125,4 +128,4 @@
                         (self)))))))
         (go)))))
 
-(provide basic/mml mml-run mml-fetch mml-fetchz mml-back! mml-number mml-execute!)
+(provide basic/mml mml-run mml-fetch mml-fetchz mml-back! mml-number mml-execute! mml-scan)
