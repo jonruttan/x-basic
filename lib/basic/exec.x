@@ -2142,6 +2142,108 @@
                                     (#t ())))))
                         (go (pair (List append first-entry (list #f)) (entry (List append first-entry (list #t)))) ())))))))))))))
 
+; --- the graphics GET and PUT ---------------------------------------------
+
+; The point P, or the last point for nil (SCAN1), ?FC off the screen
+; (CHKRNG)
+(def %bx-point-in
+  (fn (_ m p)
+    (let ((at (if (null? p) (pair (m get (lit gx)) (m get (lit gy)))
+                (%bx-point-at m (first p) (List second p) (List third p)))))
+      (unless (pixels-in? (m get (lit pixels)) (first at) (rest at)) (%bx-fail "FC"))
+      at)))
+
+; The bits a pixel takes in the mode G (PIXSIZ)
+(def %bx-pixel-bits
+  (fn (_ g)
+    (let ((go (fn (self top) (if (int= top 0) 0 (int+ 1 (self (int>> top 1)))))))
+      (go (List ref 3 g)))))
+
+; The array NAME's elements as (ADDRESS . BYTES): ?FC when there is none
+; (GTARRY).  A string array is ?TM, as PC-BASIC has it; the 8086 writes
+; over its descriptors.
+(def %bx-pixel-array
+  (fn (_ m name)
+    (let ((arrays (m get (lit arrays))) (key (%bx-key m name)))
+      (unless (arrays has? key) (%bx-fail "FC"))
+      (when (%bx-string-name? m name) (%bx-fail "TM"))
+      (let ((a (arrays get key)))
+        (pair (%bx-element-at m name a 0)
+              (List fold (fn (_ n b) (int* n (int+ b 1))) (%bx-element-size m name) (first a)))))))
+
+; GET FROM - TO, NAME (GPUTG): the box with those corners into the array's
+; bytes: its width in bits, its rows, a word each, then each row from the
+; top, its pixels from a byte's high bits down and the row filled with 0
+; to a byte (NREAD, the OEM's, as PC-BASIC packs them).  ?FC when the array
+; is too small.  The last point is TO.
+(def %bx-get-pixels
+  (fn (_ m from to name)
+    (let ((g (%bx-graphics-mode m)))
+      (when (null? g) (%bx-fail "FC"))
+      (let ((a (%bx-point-in m from)))
+        (let ((b (%bx-point-in m to)))
+          (let ((low (fn (_ p q) (if (int< q p) q p)))
+                (count (fn (_ p q) (int+ 1 (if (int< q p) (int- p q) (int- q p)))))
+                (bpp (%bx-pixel-bits g)) (array (%bx-pixel-array m name))
+                (pixels (m get (lit pixels))) (mem (%bx-mem m)))
+            (let ((x0 (low (first a) (first b))) (y0 (low (rest a) (rest b)))
+                  (cols (count (first a) (first b))) (rows (count (rest a) (rest b)))
+                  (per (int/ 8 bpp)))
+              (let ((stride (int/ (int+ (int* cols bpp) 7) 8)))
+                (when (int< (rest array) (int+ 4 (int* stride rows))) (%bx-fail "FC"))
+                (mem-word! mem (first array) (int* cols bpp))
+                (mem-word! mem (int+ (first array) 2) rows)
+                (List for-each
+                  (fn (_ y)
+                    (List for-each
+                      (fn (_ i)
+                        (mem-poke! mem (int+ (first array) (int+ 4 (int+ (int* y stride) i)))
+                          (List fold
+                            (fn (_ byte j)
+                              (let ((x (int+ (int* i per) j)))
+                                (int+ (int<< byte bpp)
+                                      (if (int< x cols) (pixels-at pixels (int+ x0 x) (int+ y0 y)) 0))))
+                            0 (List range 0 per))))
+                      (List range 0 stride)))
+                  (List range 0 rows))
+                ()))))))))
+
+; PUT P, NAME, ACTION (PUT1): the pixels GET kept, from P right and down,
+; each put with the one there by ACTION, PRESET's its opposite (NWRITE, the
+; OEM's, as PC-BASIC documents them).  ?FC when any would be off the
+; screen, or the array holds no pixels.  The last point is P.
+(def %bx-put-pixels
+  (fn (_ m p name action)
+    (let ((g (%bx-graphics-mode m)))
+      (when (null? g) (%bx-fail "FC"))
+      (let ((at (%bx-point-in m p)))
+        (let ((bpp (%bx-pixel-bits g)) (a (first (%bx-pixel-array m name)))
+              (pixels (m get (lit pixels))) (mem (%bx-mem m)) (top (List ref 3 g)))
+          (let ((bits (mem-word mem a)) (rows (mem-word mem (int+ a 2))) (per (int/ 8 bpp)))
+            (let ((cols (int/ bits bpp)) (stride (int/ (int+ bits 7) 8))
+                  (put (match
+                         ((str=? action "OR") (fn (_ old new) (int| old new)))
+                         ((str=? action "AND") (fn (_ old new) (int& old new)))
+                         ((str=? action "PRESET") (fn (_ old new) (int- top new)))
+                         ((str=? action "PSET") (fn (_ old new) new))
+                         (#t (fn (_ old new) (int- (int| old new) (int& old new)))))))
+              (when (or (int= cols 0) (int= rows 0)
+                        (not (pixels-in? pixels (int+ (first at) (int- cols 1)) (int+ (rest at) (int- rows 1)))))
+                (%bx-fail "FC"))
+              (List for-each
+                (fn (_ j)
+                  (List for-each
+                    (fn (_ i)
+                      (let ((byte (mem-peek mem (int& (int+ a (int+ 4 (int+ (int* j stride) (int/ i per)))) 65535)))
+                            (x (int+ (first at) i)) (y (int+ (rest at) j)))
+                        (let ((new (int& (int>> byte (int- 8 (int* bpp (int+ 1 (int% i per))))) top))
+                              (old (pixels-at pixels x y)))
+                          (let ((v (put old new)))
+                            (unless (int= v old) (%bx-plot! m x y v))))))
+                    (List range 0 cols)))
+                (List range 0 rows))
+              ())))))))
+
 ; POINT(X, Y): the pixel's attribute, -1 off the screen; ?FC in text mode,
 ; as PC-BASIC documents it.  The last point is kept (POINT).
 (def %bx-point
@@ -2956,6 +3058,8 @@
       ((eq? tag (lit sound)) (%bx-sound m (List second st) (List third st)))
       ((eq? tag (lit play)) (%bx-play m (List second st)))
       ((eq? tag (lit draw)) (%bx-draw m (List second st)))
+      ((eq? tag (lit get-pixels)) (%bx-get-pixels m (List ref 1 st) (List ref 2 st) (List ref 3 st)))
+      ((eq? tag (lit put-pixels)) (%bx-put-pixels m (List ref 1 st) (List ref 2 st) (List ref 3 st)))
       ((eq? tag (lit llist)) (%bx-to-printer m (fn (_) (%bx-list m (List second st) (List third st)))))
       ((eq? tag (lit clear)) (%bx-clear! m))
       ((eq? tag (lit def)) (%bx-def m st))

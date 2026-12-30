@@ -790,12 +790,40 @@
   (fn (_ ts name)
     (and (not (null? ts)) (eq? (first (first ts)) (lit name)) (str=? (List second (first ts)) name))))
 
+; The first point of a statement: a @ passed over, then the point, or nil
+; for the last point when a - is next, which is left (SCAN1)
+(def %bp-point1
+  (fn (_ d ts)
+    (let ((ts (if (%bp-c? ts "@") (rest ts) ts)))
+      (if (%bp-kw? ts "-") (pair () ts) (%bp-point d ts)))))
+
+; GET [@][STEP] (X1, Y1) - [STEP] (X2, Y2), ARRAY as (get-pixels FROM TO
+; NAME), FROM nil for the last point (GPUTG, GTARRY)
+(def %bp-get-pixels
+  (fn (_ d ts)
+    (let ((from (%bp-point1 d ts)))
+      (let ((to (%bp-point d (%bp-expect-kw (rest from) "-"))))
+        (let ((name (%bp-name d (%bp-expect-c (rest to) ","))))
+          (pair (list (list (lit get-pixels) (first from) (first to) (first name))) (rest name)))))))
+
+; PUT [@][STEP] (X, Y), ARRAY [, ACTION] as (put-pixels POINT NAME ACTION),
+; ACTION one of GFUNTB's words, XOR when not given (PUT1)
+(def %bp-put-pixels
+  (fn (_ d ts)
+    (let ((p (%bp-point1 d ts)))
+      (let ((name (%bp-name d (%bp-expect-c (rest p) ","))))
+        (let ((put (fn (_ action ts) (pair (list (list (lit put-pixels) (first p) (first name) action)) ts))))
+          (if (%bp-end? (rest name)) (put "XOR" (rest name))
+            (let ((ts (%bp-expect-c (rest name) ",")))
+              (let ((action (List find (fn (_ w) (%bp-kw? ts w)) (list "OR" "AND" "PRESET" "PSET" "XOR"))))
+                (if (null? action) (%bp-fail) (put action (rest ts)))))))))))
+
 ; LINE [[STEP] (X1, Y1)] - [STEP] (X2, Y2) [, [ATTR] [, B[F]]] as (line
 ; FROM TO ATTR BOX), FROM nil for the last point, each point (STEP? X Y),
 ; ATTR nil when not given, BOX nil, b or bf (GLINE, SCAN1, ATRSCN)
 (def %bp-line
   (fn (_ d ts)
-    (let ((from (if (%bp-kw? ts "-") (pair () ts) (%bp-point d ts))))
+    (let ((from (%bp-point1 d ts)))
       (let ((to (%bp-point d (if (%bp-kw? (rest from) "-") (rest (rest from)) (%bp-fail)))))
         (let ((at (rest to))
               (line (fn (_ attr box ts) (pair (list (list (lit line) (first from) (first to) attr box)) ts))))
@@ -831,7 +859,7 @@
 ; (circle POINT R ATTR START END ASPECT)
 (def %bp-circle
   (fn (_ d ts)
-    (let ((p (%bp-point d ts)))
+    (let ((p (%bp-point1 d ts)))
       (let ((r (basic-parse-expr d (%bp-expect-c (rest p) ","))))
         (let ((args (%bp-graphics-args d (rest r) 4)))
           (pair (list (List append (list (lit circle) (first p) (first r)) (first args))) (rest args)))))))
@@ -839,7 +867,7 @@
 ; PAINT [STEP] (X, Y) [, [ATTR] [, BORDER]] as (paint POINT ATTR BORDER)
 (def %bp-paint
   (fn (_ d ts)
-    (let ((p (%bp-point d ts)))
+    (let ((p (%bp-point1 d ts)))
       (let ((args (%bp-graphics-args d (rest p) 2)))
         (pair (list (List append (list (lit paint) (first p)) (first args))) (rest args))))))
 
@@ -1099,9 +1127,10 @@
                 ((and (str=? word "FIELD") (d get-or #f (lit files))) (%bp-field d ts))
                 ((and (str=? word "LSET") (d get-or #f (lit files))) (%bp-set-in-place d ts (lit lset)))
                 ((and (str=? word "RSET") (d get-or #f (lit files))) (%bp-set-in-place d ts (lit rset)))
-                ; the graphics GET and PUT start with a point
+                ; the graphics GET and PUT start with ( or @
                 ((and (or (str=? word "GET") (str=? word "PUT")) (d get-or #f (lit files)))
-                  (if (%bp-c? ts "(") (pair (list (list (lit todo) word)) ())
+                  (if (and (or (%bp-c? ts "(") (%bp-c? ts "@")) (d get-or #f (lit graphics)))
+                    (if (str=? word "GET") (%bp-get-pixels d ts) (%bp-put-pixels d ts))
                     (%bp-get-put d ts (if (str=? word "GET") (lit get-file) (lit put-file)))))
                 ((and (str=? word "MID$") (d get-or #f (lit mid-statement))) (%bp-mid d ts))
                 ; RUN, RUN N, or RUN E [,R] to run a program file
