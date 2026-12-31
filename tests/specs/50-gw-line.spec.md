@@ -111,7 +111,7 @@ LINE (0,0)(1,1)
 Syntax error
 Ok
 LINE (0,0)-(1,1),
-Syntax error
+Missing operand
 Ok
 LINE (0,0)-(1,1),1,C
 Syntax error

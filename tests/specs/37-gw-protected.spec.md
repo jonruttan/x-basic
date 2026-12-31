@@ -110,13 +110,13 @@ line's, so the error is in line 10.
 
 ```x
 (do (%gw-files-remove! (list "P5.BAS"))
-    (%gw-typed "10 PRINT (\nSAVE \"P5\",P\nNEW\nLOAD \"P5\"\nRUN")
+    (%gw-typed "10 PRINT )\nSAVE \"P5\",P\nNEW\nLOAD \"P5\"\nRUN")
     (%gw-files-remove! (list "P5.BAS"))
     ())
 ```
 ---
 ```output
-10 PRINT (
+10 PRINT )
 SAVE "P5",P
 Ok
 NEW

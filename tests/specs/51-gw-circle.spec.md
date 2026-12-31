@@ -111,7 +111,7 @@ CIRCLE (1,1)
 Syntax error
 Ok
 CIRCLE (1,1),2,
-Syntax error
+Missing operand
 Ok
 SCREEN 1
 <ESC>[2J<ESC>[HOk

@@ -25,7 +25,7 @@ Ok
 ---
 ```output
 WRITE 1,
-Syntax error
+Missing operand
 Ok
 ```
 
