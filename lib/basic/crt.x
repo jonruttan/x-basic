@@ -35,6 +35,7 @@
   (fn (_ rows cols attr)
     (let ((c (Dict make)))
       (c set! (lit rows) rows)
+      (c set! (lit window) rows)
       (c set! (lit cols) cols)
       (c set! (lit attr) attr)
       (c set! (lit lines) (Vector make rows ()))
@@ -69,16 +70,22 @@
 (def crt-at (fn (_ c row col) (int& (%crt-cell c row col) 255)))
 (def crt-attr-at (fn (_ c row col) (int>> (%crt-cell c row col) 8)))
 
-; The cursor at the start of the next line, the lines moved up a line
-; past the last
+; How many of C's lines, from the top, text goes on and moves up in
+; (WDOBOT); those under them stay
+(def crt-window (fn (_ c) (c get (lit window))))
+(def crt-window! (fn (_ c rows) (c set! (lit window) rows)))
+
+; The cursor at the start of the next line, the window's lines moved up a
+; line past its last (LFEEDX)
 (def %crt-line-feed!
   (fn (_ c)
     (c set! (lit col) 0)
-    (if (int< (int+ (c get (lit row)) 1) (c get (lit rows)))
-      (c set! (lit row) (int+ (c get (lit row)) 1))
-      (let ((lines (c get (lit lines))) (last (int- (c get (lit rows)) 1)))
-        (List for-each (fn (_ r) (Vector set! r (Vector ref (int+ r 1) lines) lines)) (List range 0 last))
-        (Vector set! last (%crt-blank c) lines)))))
+    (let ((lines (c get (lit lines))) (last (int- (c get (lit window)) 1)))
+      (if (int< (c get (lit row)) last)
+        (c set! (lit row) (int+ (c get (lit row)) 1))
+        (do (List for-each (fn (_ r) (Vector set! r (Vector ref (int+ r 1) lines) lines)) (List range 0 last))
+            (Vector set! last (%crt-blank c) lines)
+            (c set! (lit row) last))))))
 
 ; Byte B written at the cursor
 (def %crt-byte!
@@ -102,5 +109,5 @@
 (def crt-line-bytes
   (fn (_ c row) (List map (fn (_ cell) (int& cell 255)) (Vector ->list (Vector ref row (c get (lit lines)))))))
 
-(provide basic/crt crt-make crt-clear! crt-locate! crt-attr crt-attr! crt-rows crt-cols crt-row crt-col
+(provide basic/crt crt-make crt-window crt-window! crt-clear! crt-locate! crt-attr crt-attr! crt-rows crt-cols crt-row crt-col
   crt-at crt-attr-at crt-write! crt-line-bytes)

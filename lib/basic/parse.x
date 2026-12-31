@@ -765,6 +765,19 @@
     (let ((got (%bp-scnints d ts n)))
       (pair (list (list tag (first got) (List second got))) (List third got)))))
 
+; KEY ON and KEY OFF as (key-line ON?), KEY LIST as (key-list), and KEY N,
+; TEXT as (key-text N TEXT) (KEYS).  KEY(N), a key's event, is not here yet.
+(def %bp-key
+  (fn (_ d ts)
+    (match
+      ((%bp-c? ts "(") (pair (list (list (lit todo) "KEY(N)")) ()))
+      ((%bp-kw? ts "ON") (pair (list (list (lit key-line) #t)) (rest ts)))
+      ((%bp-kw? ts "OFF") (pair (list (list (lit key-line) #f)) (rest ts)))
+      ((%bp-kw? ts "LIST") (pair (list (list (lit key-list))) (rest ts)))
+      (#t (let ((n (basic-parse-expr d ts)))
+            (let ((text (basic-parse-expr d (%bp-expect-c (rest n) ","))))
+              (pair (list (list (lit key-text) (first n) (first text))) (rest text))))))))
+
 ; A point, [STEP] (X, Y), as (STEP? X Y) and the tokens after (SCAND)
 (def %bp-point
   (fn (_ d ts)
@@ -1142,6 +1155,7 @@
                 ((and (str=? word "CLS") (d get-or #f (lit screen))) (%bp-scnint-statement d ts (lit cls) 1))
                 ((and (str=? word "LOCATE") (d get-or #f (lit screen))) (%bp-scnint-statement d ts (lit locate) 5))
                 ((and (str=? word "COLOR") (d get-or #f (lit screen))) (%bp-scnint-statement d ts (lit color) 3))
+                ((and (str=? word "KEY") (d has? (lit keys))) (%bp-key d ts))
                 ((and (str=? word "SCREEN") (d get-or #f (lit graphics))) (%bp-scnint-statement d ts (lit screen-mode) 4))
                 ((and (or (str=? word "PSET") (str=? word "PRESET")) (d get-or #f (lit graphics))) (%bp-pset d ts (str=? word "PRESET")))
                 ((and (str=? word "CIRCLE") (d get-or #f (lit graphics))) (%bp-circle d ts))
