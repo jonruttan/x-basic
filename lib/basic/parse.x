@@ -498,10 +498,11 @@
 
 (def %bp-on
   (fn (_ d ts)
-    (if (%bp-kw? ts "ERROR")
+    (match
       ; ON ERROR GOTO N
-      (if (%bp-kw? (rest ts) "GOTO") (%bp-jump d (rest (rest ts)) (lit on-error)) (%bp-fail))
-      (%bp-on-formula d ts))))
+      ((%bp-kw? ts "ERROR") (%bp-jump d (%bp-expect-kw (rest ts) "GOTO") (lit on-error)))
+      ((and (%bp-kw? ts "KEY") (d has? (lit keys))) (%bp-on-key d (rest ts)))
+      (#t (%bp-on-formula d ts)))))
 
 (def %bp-on-formula
   (fn (_ d ts)
@@ -767,12 +768,38 @@
     (let ((got (%bp-scnints d ts n)))
       (pair (list (list tag (first got) (List second got))) (List third got)))))
 
-; KEY ON and KEY OFF as (key-line ON?), KEY LIST as (key-list), and KEY N,
-; TEXT as (key-text N TEXT) (KEYS).  KEY(N), a key's event, is not here yet.
+; ( N ) after KEY, a key's number: (N . TOKENS)
+(def %bp-key-number
+  (fn (_ d ts)
+    (let ((n (basic-parse-expr d (%bp-expect-c ts "("))))
+      (pair (first n) (%bp-expect-c (rest n) ")")))))
+
+; KEY(N) ON, OFF or STOP as (key-trap N HOW), HOW on, off or stop (SEVSTT)
+(def %bp-key-trap
+  (fn (_ d ts)
+    (let ((n (%bp-key-number d ts)))
+      (let ((how (match
+                   ((%bp-kw? (rest n) "ON") (lit on))
+                   ((%bp-kw? (rest n) "OFF") (lit off))
+                   ((%bp-kw? (rest n) "STOP") (lit stop))
+                   (#t (%bp-fail)))))
+        (pair (list (list (lit key-trap) (first n) how)) (rest (rest n)))))))
+
+; ON KEY(N) GOSUB LINE as (on-key N LINE), LINE 0 when no digits follow
+; (ONGOTP, LINGET)
+(def %bp-on-key
+  (fn (_ d ts)
+    (let ((n (%bp-key-number d ts)))
+      (let ((ts (%bp-expect-kw (rest n) "GOSUB")))
+        (let ((line (if (%bp-digit? (%bp-byte ts)) (%bp-line-number d ts) (pair 0 ts))))
+          (pair (list (list (lit on-key) (first n) (first line))) (rest line)))))))
+
+; KEY ON and KEY OFF as (key-line ON?), KEY LIST as (key-list), KEY N, TEXT
+; as (key-text N TEXT), and KEY(N) (KEYS)
 (def %bp-key
   (fn (_ d ts)
     (match
-      ((%bp-c? ts "(") (pair (list (list (lit todo) "KEY(N)")) ()))
+      ((%bp-c? ts "(") (%bp-key-trap d ts))
       ((%bp-kw? ts "ON") (pair (list (list (lit key-line) #t)) (rest ts)))
       ((%bp-kw? ts "OFF") (pair (list (list (lit key-line) #f)) (rest ts)))
       ((%bp-kw? ts "LIST") (pair (list (list (lit key-list))) (rest ts)))
@@ -1080,6 +1107,9 @@
                 ((and (str=? word "MERGE") (d get-or #f (lit files)))
                   (let ((got (basic-parse-expr d ts)))
                     (pair (list (list (lit merge-file) (first got))) (rest got))))
+                ; RETURN N, for a dialect that has it (RETURN)
+                ((and (str=? word "RETURN") (d get-or #f (lit return-line)) (not (%bp-end? ts)))
+                  (%bp-jump d ts (lit return)))
                 ((not (null? bare)) (pair (list (list (rest bare))) ts))
                 ; PRINT, or PRINT #N, to a file: (print ITEMS N), N nil
                 ; for the screen

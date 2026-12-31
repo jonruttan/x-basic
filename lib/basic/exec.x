@@ -81,6 +81,7 @@
       (when (dialect has? (lit keys))
         (m set! (lit keys) (Vector from-list (List map (fn (_ s) (List map (fn (_ i) (str-byte-ref s i)) (List range 0 (str-byte-len s)))) (dialect get (lit keys))))))
       (m set! (lit key-line) #f)
+      (%bx-keys-forget! m)
       (m set! (lit term) out)
       (let ((crt (if (dialect get-or #f (lit screen))
                    (crt-make (dialect get (lit screen-rows)) (dialect get (lit width)) (dialect get (lit screen-attr)))
@@ -208,6 +209,7 @@
     (m set! (lit option) #f)
     (%bx-sound-init! m)
     (%bx-graphics-reset! m)
+    (%bx-events-init! m)
     (when ((m get (lit numbers)) get-or #f (lit rnd-clear))
       (m set! (lit rnd) (%bx-kit m (lit rnd-seed))))
     ; ON ERROR's line (ONELIN), whether its routine is running (ONEFLG),
@@ -845,6 +847,7 @@
             (%bx-text (List sub (int- i 1) n s))))
         ((str=? word "POS") (if (null? (m get (lit crt))) (%bx-int m (m get (lit col))) (%bx-pos m)))
         ((str=? word "CSRLIN") (%bx-csrlin m))
+        ((str=? word "INKEY$") (%bx-inkey m))
         ((str=? word "SCREEN") (%bx-screen-at m args))
         ((str=? word "POINT") (%bx-point m args))
         ((str=? word "LPOS") (do (%bx-byte m a) (%bx-int m (int+ ((m get (lit printer)) get (lit col)) 1))))
@@ -1919,6 +1922,162 @@
           (%bx-newline m))
         (List range 0 (Vector length keys)))
       ())))
+
+; --- the keyboard while a program runs -------------------------------------
+
+; A machine's poll, when it has one, answers the next key pressed without
+; waiting for it: a byte, the name of a key that sends none (up, f1), or nil
+; when there is none.  The dialect's key-codes name those keys, each (NAME
+; TRAP CODE): TRAP its number in KEY(N), nil for one that is not trapped,
+; and CODE the byte INKEY$ gives after a zero byte.
+;
+; A key read is a byte or its key-codes entry.  Those the traps let by wait
+; in m 'key-queue; m 'key-text is what is left of a function key's text.
+
+; The queue emptied, and a function key's text left off (KYBINI)
+(def %bx-keys-forget!
+  (fn (_ m)
+    (m set! (lit key-queue) ())
+    (m set! (lit key-text) ())))
+
+; What a key's trap is, in bits (BIMISC.ASM): on, stopped, and requested,
+; the key pressed and its routine not yet run
+(def %bx-event-on 1)
+(def %bx-event-stop 2)
+(def %bx-event-request 4)
+
+; Every trap off and with no line (INITRP).  m 'events is whether a KEY(N)
+; has run since: until one has there is nothing to look for.  m 'event-asked
+; is whether a trap may be due, so the traps are not gone through at every
+; statement (ONGSBF).
+(def %bx-events-init!
+  (fn (_ m)
+    (let ((n ((m get (lit dialect)) get-or 0 (lit key-traps))))
+      (m set! (lit events) #f)
+      (m set! (lit event-asked) #f)
+      (m set! (lit event-flags) (Vector make n 0))
+      (m set! (lit event-lines) (Vector make n ())))))
+
+(def %bx-event-flags (fn (_ m i) (Vector ref i (m get (lit event-flags)))))
+(def %bx-event-flags!
+  (fn (_ m i flags)
+    (m set! (lit event-asked) #t)
+    (Vector set! i flags (m get (lit event-flags)))))
+(def %bx-event-on? (fn (_ m i) (int= (int& (%bx-event-flags m i) %bx-event-on) %bx-event-on)))
+
+; KEY(N) ON, OFF or STOP (SEVSTT), N 0 for every key; ?FC past the last.
+; ON keeps a request made while stopped (ONTRP), and OFF drops one (OFFTRP).
+(def %bx-key-trap
+  (fn (_ m n how)
+    (let ((n (%bx-byte m (%bx-eval m n))) (count (Vector length (m get (lit event-flags)))))
+      (when (int< count n) (%bx-fail "FC"))
+      (let ((mark (fn (_ i)
+                    (let ((flags (%bx-event-flags m i)))
+                      (%bx-event-flags! m i
+                        (match
+                          ((eq? how (lit on)) (int| (int& flags %bx-event-request) %bx-event-on))
+                          ((eq? how (lit off)) 0)
+                          (#t (int| flags %bx-event-stop))))))))
+        (if (int= n 0) (List for-each mark (List range 0 count)) (mark (int- n 1))))
+      (m set! (lit events) #t)
+      ())))
+
+; ON KEY(N) GOSUB LINE (ONGOTP, SETGSB): ?FC for no such key, ?US for no
+; such line, and line 0 is none
+(def %bx-on-key
+  (fn (_ m n line)
+    (let ((n (%bx-byte m (%bx-eval m n))) (lines (m get (lit event-lines))))
+      (when (or (int= n 0) (int< (Vector length lines) n)) (%bx-fail "FC"))
+      (unless (int= line 0) (%bx-find m line))
+      (Vector set! (int- n 1) (if (int= line 0) () line) lines)
+      (m set! (lit event-asked) #t)
+      ())))
+
+; The first key whose trap is on, not stopped and requested, and has a line
+; (GOTRP); nil for none, in an error's routine and for the line typed.  None
+; is due after that until a trap or its line is changed.
+(def %bx-event-due
+  (fn (_ m)
+    (if (or (not (m get (lit event-asked))) (m get-or #f (lit in-error)) (null? (m get (lit line)))) ()
+      (let ((lines (m get (lit event-lines))) (flags (m get (lit event-flags)))
+            (ready (int| %bx-event-on %bx-event-request)))
+        (let ((go (fn (self i)
+                    (match
+                      ((int= i (Vector length lines)) (do (m set! (lit event-asked) #f) ()))
+                      ((and (int= (Vector ref i flags) ready) (not (null? (Vector ref i lines)))) i)
+                      (#t (self (int+ i 1)))))))
+          (go 0))))))
+
+; The trap of key I, which is due, taken: stopped until its routine's
+; RETURN, which goes back to POS (GOTRP).  Answers the routine's position.
+(def %bx-event-take!
+  (fn (_ m i pos)
+    (let ((to (%bx-goto m (Vector ref i (m get (lit event-lines))))))
+      (%bx-event-flags! m i (int| %bx-event-on %bx-event-stop))
+      (%bx-push-gosub! m pos i)
+      to)))
+
+; Key I's trap no longer stopped, its routine done, if it is still on
+; (RSTTRP); I is nil for a GOSUB statement's RETURN
+(def %bx-event-again!
+  (fn (_ m i)
+    (unless (or (null? i) (not (%bx-event-on? m i)))
+      (%bx-event-flags! m i (int& (%bx-event-flags m i) (int| %bx-event-on %bx-event-request))))))
+
+; The next key pressed that is not trapped, nil when there is none.  A key
+; whose trap is on, or stopped, requests it and is not read (KEYTRP), in a
+; program only; one with no key-codes entry is passed over (INKMAP).
+(def %bx-key-next
+  (fn (self m)
+    (let ((poll (m get-or () (lit poll))))
+      (let ((k (if (null? poll) () (poll))))
+        (if (or (null? k) (number? k)) k
+          (let ((key (List find (fn (_ e) (eq? (first e) k)) (%bx-dialect m (lit key-codes)))))
+            (let ((trap (if (null? key) () (List second key))))
+              (match
+                ((null? key) (self m))
+                ((and (not (null? trap)) (not (null? (m get (lit line)))) (%bx-event-on? m (int- trap 1)))
+                  (do (%bx-event-flags! m (int- trap 1)
+                        (int| (%bx-event-flags m (int- trap 1)) %bx-event-request))
+                      (self m)))
+                (#t key)))))))))
+
+; The bytes the queue takes, one less than its size (KYBQSZ, PUTQ)
+(def %bx-key-room 31)
+
+; Once a KEY(N) has run, the keys pressed looked at before each statement
+; (CHKINT).  A key takes two bytes of the queue when it sends none, and is
+; dropped when fewer than three are free (LFTQ).
+(def %bx-event-poll!
+  (fn (_ m)
+    (when (m get (lit events))
+      (let ((go (fn (self)
+                  (let ((k (%bx-key-next m)))
+                    (unless (null? k)
+                      (let ((free (List fold (fn (_ n k) (int- n (if (number? k) 1 2))) %bx-key-room (m get (lit key-queue)))))
+                        (unless (int< free (if (number? k) 1 3))
+                          (m set! (lit key-queue) (List append (m get (lit key-queue)) (list k)))))
+                      (self))))))
+        (go)))))
+
+; INKEY$ (INKEY): the next key's character, nothing when none is waiting.
+; A function key gives its text a character a time; one with no text, and
+; any other key that sends no byte, gives a zero byte and its code.
+(def %bx-inkey
+  (fn (_ m)
+    (let ((text (m get (lit key-text))) (queue (m get (lit key-queue))))
+      (if (not (null? text))
+        (do (m set! (lit key-text) (rest text)) (%bx-text (list (first text))))
+        (let ((k (if (null? queue) (%bx-key-next m)
+                   (do (m set! (lit key-queue) (rest queue)) (first queue)))))
+          (match
+            ((null? k) (%bx-text ()))
+            ((number? k) (%bx-text (list k)))
+            (#t
+              (let ((trap (List second k)) (keys (m get (lit keys))))
+                (let ((text (if (or (null? trap) (int< (Vector length keys) trap)) () (Vector ref (int- trap 1) keys))))
+                  (if (null? text) (%bx-text (list 0 (List third k)))
+                    (do (m set! (lit key-text) (rest text)) (%bx-text (list (first text))))))))))))))
 
 ; --- graphics -------------------------------------------------------------
 
@@ -3040,12 +3199,17 @@
                       (if (null? to) (self (rest names)) to))))))
         (go names)))))
 
+; RETURN to the last GOSUB, or to line N when N is given: a key's trap is
+; on again after its routine, unless the routine turned it off (RTRNOK)
 (def %bx-return
-  (fn (_ m)
+  (fn (_ m n)
     (let ((go (fn (self s)
                 (match
                   ((null? s) (%bx-fail "RG"))
-                  ((eq? (first (first s)) (lit gosub)) (do (m set! (lit stack) (rest s)) (List second (first s))))
+                  ((eq? (first (first s)) (lit gosub))
+                    (do (m set! (lit stack) (rest s))
+                        (%bx-event-again! m (List third (first s)))
+                        (if (null? n) (List second (first s)) (%bx-goto m n))))
                   (#t (self (rest s)))))))
       (go (m get (lit stack))))))
 
@@ -3191,6 +3355,8 @@
       ((eq? tag (lit color)) (%bx-color m (List second st) (List third st)))
       ((eq? tag (lit key-line)) (%bx-key-line-set! m (List second st)))
       ((eq? tag (lit key-list)) (%bx-key-list m))
+      ((eq? tag (lit key-trap)) (%bx-key-trap m (List second st) (List third st)))
+      ((eq? tag (lit on-key)) (%bx-on-key m (List second st) (List third st)))
       ((eq? tag (lit key-text)) (%bx-key-text m (List second st) (List third st)))
       ((eq? tag (lit screen-mode)) (%bx-screen-mode m (List second st) (List third st)))
       ((eq? tag (lit pset)) (%bx-pset m (List ref 1 st) (List ref 2 st) (List ref 3 st) (List ref 4 st) (List ref 5 st)))
@@ -3216,10 +3382,15 @@
       ((eq? tag (lit bad)) (%bx-fail (List second st)))
       (#t (%bx-todo (List second st))))))
 
+; A GOSUB's return, to the position POS, pushed; TRAP is the key whose trap
+; made it, nil for a GOSUB statement's
+(def %bx-push-gosub!
+  (fn (_ m pos trap)
+    (m set! (lit stack) (pair (list (lit gosub) pos trap) (m get (lit stack))))))
+
 ; A GOSUB's return, to the statements AFTER it on line INDEX, pushed
 (def %bx-push-return!
-  (fn (_ m index after)
-    (m set! (lit stack) (pair (list (lit gosub) (pair index after)) (m get (lit stack))))))
+  (fn (_ m index after) (%bx-push-gosub! m (pair index after) ())))
 
 ; FOR: the variable set, then its limit and step made its type
 (def %bx-for
@@ -3754,7 +3925,7 @@
         ((eq? tag (lit gosub))
           (let ((to (%bx-goto m (List second st))))
             (do (%bx-push-return! m index after) to)))
-        ((eq? tag (lit return)) (%bx-return m))
+        ((eq? tag (lit return)) (%bx-return m (if (null? (rest st)) () (List second st))))
         ((eq? tag (lit if))
           (if (%bx-holds? m (List second st)) () (%bx-else-of index after)))
         ((eq? tag (lit else)) (lit next-line))
@@ -3826,8 +3997,9 @@
       (if (or (int< index 0) (not (int< i (Vector length (m get (lit prog)))))) ()
         (%bx-at-line m i)))))
 
-; How many statements run between collects
-(def %bx-sweep-every 4096)
+; How many statements run between collects.  Each leaves some 35000 objects
+; behind, and a loop is no faster with fewer collects than this.
+(def %bx-sweep-every 64)
 
 ; A collect once every %bx-sweep-every statements
 (def %bx-sweep
@@ -3882,9 +4054,13 @@
   (fn (_ m pos)
     (let ((go (fn (self pos)
                 (if (null? pos) (lit end)
-                  (let ((index (first pos)) (sts (rest pos)))
-                    (if (null? sts) (self (%bx-next-line m index))
-                      (do
+                  (let ((index (first pos)) (sts (rest pos)) (due (%bx-event-due m)))
+                    (match
+                      ; a key's trap taken between statements (NEWSTT)
+                      ((not (null? due)) (self (%bx-event-take! m due pos)))
+                      ((null? sts) (self (%bx-next-line m index)))
+                      (#t (do
+                        (%bx-event-poll! m)
                         (%bx-sweep m)
                         (m set! (lit index) index)
                         (m set! (lit line) (if (int< index 0) () (first (%bx-line-ref m index))))
@@ -3903,7 +4079,7 @@
                             ((eq? r (lit system)) r)
                             ((or (eq? r (lit end)) (eq? r (lit stop)))
                               (do (m set! (lit cont) (pair index (rest sts))) r))
-                            (#t (self r)))))))))))
+                            (#t (self r))))))))))))
       (go pos))))
 
 ; --- a line typed ---------------------------------------------------------
@@ -4202,6 +4378,7 @@
 (def basic-type
   (fn (_ m text)
     (%bx-echoed m text)
+    (%bx-keys-forget! m)
     (when (%bx-key-line? m) (%bx-screen-hold! m))
     (let ((go (fn (self text)
                 (let ((shown (m get-or () (lit auto-shown))))
