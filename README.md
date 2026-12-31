@@ -190,14 +190,22 @@ way (`lib/basic/gwbasic.x`), run by the same machine with
   the source, so x-basic keeps the screen itself: 25 lines of 80
   characters, with everything written or typed going into its cells as
   the terminal shows it. `CLS` and `LOCATE` send the terminal the escapes
-  that clear it and move its cursor. The function key line is off, and
-  the cursor's look (`LOCATE`'s last three numbers) has no effect.
+  that clear it and move its cursor; the cursor's look (`LOCATE`'s
+  last three numbers) has no effect.
   `COLOR` sets the foreground (0 to 31, 16 and up blinking) and the
   background (0 to 15, taken mod 8) of what is written next, with ranges
   as PC-BASIC documents them since GW-BASIC's checks aren't in the
   source; the terminal gets the matching colour escapes, and
   `SCREEN(Y,X,1)` reads a cell's attribute. A terminal has no border, so
   the border colour is checked and kept but shows nothing.
+- **The function keys.** `KEY ON`, `KEY OFF`, `KEY LIST` and
+  `KEY N,"TEXT"`, as GWSTS.ASM runs them. `KEY ON` shows the ten keys'
+  texts on line 25, and everything else stays on the 24 lines above, so
+  the terminal needs at least 25 lines. The texts at the start and the
+  line's layout are PC-BASIC's, since the source leaves both to the
+  machine's maker. The line is off until `KEY ON`. Pressing a function
+  key doesn't type its text: the terminal's line editor reads the
+  keyboard, and it doesn't know them. `KEY(N)` isn't here yet.
 - **Graphics.** `SCREEN`, `PSET`, `PRESET`, `POINT` and `LINE`, as
   GENGRP.ASM runs them, `CIRCLE`, `PAINT`, and `GET` and `PUT` of a box
   of pixels, as ADVGRP.ASM does, and `DRAW`, its string read as

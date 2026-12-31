@@ -46,7 +46,7 @@
   files-write-bytes! files-binary-byte files-record!)
 (import basic/cpu cpu-make cpu-call!)
 (import basic/crt crt-make crt-clear! crt-locate! crt-attr crt-attr! crt-rows crt-cols crt-row crt-col crt-at crt-attr-at
-  crt-write!)
+  crt-write! crt-window crt-window!)
 (import basic/pixels pixels-make pixels-cols pixels-rows pixels-clear! pixels-in? pixels-at pixels-set!)
 (import basic/parse basic-parse-line basic-parse-expr basic-parse-value basic-items basic-parse-common)
 (import basic/mml mml-run mml-fetch mml-fetchz mml-back! mml-number mml-execute! mml-scan)
@@ -77,6 +77,10 @@
       (m set! (lit layout) (dialect get (lit layout)))
       ; the terminal, and for a dialect with a screen its cells, which
       ; what is written to the screen goes to as well
+      ; each function key's text, and whether the key line is on (KEYSW)
+      (when (dialect has? (lit keys))
+        (m set! (lit keys) (Vector from-list (List map (fn (_ s) (List map (fn (_ i) (str-byte-ref s i)) (List range 0 (str-byte-len s)))) (dialect get (lit keys))))))
+      (m set! (lit key-line) #f)
       (m set! (lit term) out)
       (let ((crt (if (dialect get-or #f (lit screen))
                    (crt-make (dialect get (lit screen-rows)) (dialect get (lit width)) (dialect get (lit screen-attr)))
@@ -1692,6 +1696,7 @@
     (crt-clear! (m get (lit crt)))
     (m set! (lit col) 0)
     ((m get (lit term)) "\x1b[2J\x1b[H")
+    (when (%bx-key-line? m) (%bx-key-line! m))
     ()))
 
 ; CSRLIN, the line the next character goes on, from 1 (GTLINE): the next
@@ -1701,7 +1706,7 @@
     (let ((crt (m get (lit crt))))
       (let ((row (int+ (crt-row crt) 1)))
         (%bx-int m
-          (if (and (not (int< (crt-col crt) (%bx-linlen m))) (int< row (crt-rows crt))) (int+ row 1) row))))))
+          (if (and (not (int< (crt-col crt) (%bx-linlen m))) (int< row (crt-window crt))) (int+ row 1) row))))))
 
 ; POS, the column the next character goes in, from 1: 1 when the cursor
 ; is past the line's end (GIOSCN.ASM's POS)
@@ -1718,7 +1723,7 @@
   (fn (_ m params bad)
     (let ((crt (m get (lit crt))))
       (let ((y (let ((y (%bx-scnint m params bad 0))) (if (null? y) (int+ (crt-row crt) 1) y))))
-        (when (or (int= y 0) (int< (crt-rows crt) y)) (%bx-fail "FC"))
+        (when (or (int= y 0) (int< (crt-window crt) y)) (%bx-fail "FC"))
         (let ((x (let ((x (%bx-scnint m params bad 1))) (if (null? x) (int+ (crt-col crt) 1) x))))
           (when (or (int= x 0) (int< (%bx-linlen m) x)) (%bx-fail "FC"))
           (List for-each (fn (_ i) (%bx-scnint m params bad i)) (list 2 3 4))
@@ -1782,6 +1787,139 @@
             ((m get (lit term)) (%bx-sgr (crt-attr crt)))
             ()))))))
 
+; --- the function keys ----------------------------------------------------
+
+; The keys' texts (STRTAB), each a list of bytes, are the dialect's until
+; KEY N, TEXT sets one.  The key line (KEYSW) is the screen's last, and
+; with it on, text stays on the lines above.  The terminal is held to that
+; by its scroll region, set only while a line typed runs: the session may
+; end at the prompt with nothing to undo it, so the region is let go there
+; and the terminal drawn again from the cells at the next line.
+
+; The byte a key's text shows for B (KEYDCH): < for a return or a line
+; feed; another control character has no glyph here and shows as a blank
+(def %bx-key-glyph
+  (fn (_ b) (match ((or (int= b 13) (int= b 10)) 60) ((or (int< b 32) (int= b 127)) 32) (#t b))))
+
+; TEXT written at COL of the key line, in the cells in attribute ATTR
+(def %bx-key-put!
+  (fn (_ crt col attr text)
+    (crt-locate! crt (int- (crt-rows crt) 1) col)
+    (crt-attr! crt attr)
+    (crt-write! crt text)))
+
+; The key line drawn when it is on, blank when off (KEYDSP), the cursor
+; left where it was.  A key takes 8 columns, as PC-BASIC has the OEM's
+; FKYFMT: its number's last digit, 6 bytes of its text in reverse, and a
+; blank, as many keys as the line's width has room for.
+(def %bx-key-line!
+  (fn (_ m)
+    (let ((crt (m get (lit crt))) (term (m get (lit term))) (keys (m get (lit keys))))
+      (let ((row (crt-row crt)) (col (crt-col crt)) (attr (crt-attr crt)))
+        (let ((reverse (int+ (int* (int& attr 7) 16) (int& (int>> attr 4) 7)))
+              (room (int/ (%bx-linlen m) 8)))
+          (%bx-key-put! crt 0 attr (Str8 repeat (crt-cols crt) " "))
+          (term (Str8 append (%bx-cup (int- (crt-rows crt) 1) 0) "\x1b[K"))
+          (when (m get (lit key-line))
+            (List for-each
+              (fn (_ i)
+                (let ((digit (%bx-decimal (int% (int+ i 1) 10)))
+                      (text (bytes->str
+                              (List take 6 (List append (List map %bx-key-glyph (Vector ref i keys)) (List map (fn (_ j) 32) (List range 0 6)))))))
+                  (%bx-key-put! crt (int* i 8) attr digit)
+                  (%bx-key-put! crt (int+ (int* i 8) 1) reverse text)
+                  (term (Str8 append digit "\x1b[7m" text "\x1b[27m "))))
+              (List range 0 (if (int< room (Vector length keys)) room (Vector length keys)))))
+          (crt-attr! crt attr)
+          (crt-locate! crt row col)
+          (term (%bx-cup row col)))))))
+
+; Row ROW of the screen's cells as the terminal is sent it, from its start
+; to its last cell that shows on ATTR's background, ATTR the terminal's
+; attribute before and after
+(def %bx-row-shown
+  (fn (_ crt row attr)
+    (let ((end (fn (self n)
+                 (if (or (int= n 0) (not (int= (crt-at crt row (int- n 1)) 32))
+                         (not (int= (int& (crt-attr-at crt row (int- n 1)) 112) (int& attr 112))))
+                   n (self (int- n 1))))))
+      (let ((n (end (crt-cols crt))))
+        (let ((go (fn (self i was acc)
+                    (if (int= i n) (List reverse (if (int= was attr) acc (pair (%bx-sgr attr) acc)))
+                      (let ((a (crt-attr-at crt row i)))
+                        (self (int+ i 1) a
+                          (pair (bytes->str (list (crt-at crt row i))) (if (int= a was) acc (pair (%bx-sgr a) acc)))))))))
+          (if (int= n 0) "" (Str8 append (%bx-cup row 0) (Str8 join "" (go 0 attr ())))))))))
+
+; The terminal cleared and drawn from the screen's cells, held to the lines
+; above the key line, and the key line drawn
+(def %bx-screen-hold!
+  (fn (_ m)
+    (let ((crt (m get (lit crt))))
+      ((m get (lit term))
+        (Str8 append "\x1b[r\x1b[2J"
+          (Str8 join "" (List map (fn (_ row) (%bx-row-shown crt row (crt-attr crt))) (List range 0 (crt-window crt))))
+          "\x1b[1;" (%bx-decimal (crt-window crt)) "r"))
+      (%bx-key-line! m))))
+
+; The terminal's scroll region let go, which moves its cursor, and that
+; put back
+(def %bx-screen-free!
+  (fn (_ m)
+    (let ((crt (m get (lit crt))))
+      ((m get (lit term)) (Str8 append "\x1b[r" (%bx-cup (crt-row crt) (crt-col crt)))))))
+
+(def %bx-key-line? (fn (_ m) (m get-or #f (lit key-line))))
+
+; KEY ON and KEY OFF (KEYON, KEYOF), nothing when it is so already.  Text
+; on the last line moves up with the rest to make room for the keys.
+(def %bx-key-line-set!
+  (fn (_ m on)
+    (let ((crt (m get (lit crt))))
+      (match
+        ((eq? on (%bx-key-line? m)) ())
+        (on
+          (let ((col (crt-col crt)) (last (int- (crt-rows crt) 1)))
+            (when (int= (crt-row crt) last)
+              (crt-write! crt "\n")
+              (crt-locate! crt (int- last 1) col))
+            (crt-window! crt last)
+            (m set! (lit key-line) #t)
+            (%bx-screen-hold! m)))
+        (#t
+          (do (m set! (lit key-line) #f)
+              (crt-window! crt (crt-rows crt))
+              ((m get (lit term)) "\x1b[r")
+              (%bx-key-line! m))))
+      ())))
+
+; KEY N, TEXT (KEYS): key N's text, 15 bytes at most and none from a zero
+; byte on, which ends it in STRTAB; ?FC for a key there is not
+(def %bx-key-text
+  (fn (_ m n text)
+    (let ((n (%bx-byte m (%bx-eval m n))) (keys (m get (lit keys))))
+      (when (or (int= n 0) (int< (Vector length keys) n)) (%bx-fail "FC"))
+      (let ((go (fn (self bs left)
+                  (if (or (null? bs) (int= left 0) (int= (first bs) 0)) ()
+                    (pair (first bs) (self (rest bs) (int- left 1)))))))
+        (Vector set! (int- n 1) (go (%bx-string (%bx-eval m text)) 15) keys))
+      (when (%bx-key-line? m) (%bx-key-line! m))
+      ())))
+
+; KEY LIST (KEYLST): F, the key's number, a blank and its text, a line
+; each.  A return shows as the key line's <: GW-BASIC writes byte 27, an
+; arrow on its screen and the start of an escape on a terminal.
+(def %bx-key-list
+  (fn (_ m)
+    (let ((keys (m get (lit keys))))
+      (List for-each
+        (fn (_ i)
+          (%bx-out m (Str8 append "F" (%bx-decimal (int+ i 1)) " "
+                       (bytes->str (List map (fn (_ b) (if (int= b 13) 60 b)) (Vector ref i keys)))))
+          (%bx-newline m))
+        (List range 0 (Vector length keys)))
+      ())))
+
 ; --- graphics -------------------------------------------------------------
 
 ; The screen's graphics modes are the OEM's (SCRSTT, PIXSIZ, MAPXYC, SETC,
@@ -1834,7 +1972,8 @@
               (%bx-drawn m (lit mode) mode (if (null? g) 0 (List second g)) (if (null? g) 0 (List third g)))
               (crt-clear! (m get (lit crt)))
               (m set! (lit col) 0)
-              ((m get (lit term)) "\x1b[2J\x1b[H"))
+              ((m get (lit term)) "\x1b[2J\x1b[H")
+              (when (%bx-key-line? m) (%bx-key-line! m)))
             ()))))))
 
 ; The last point at the screen's middle in a graphics mode, at CLEAR
@@ -2815,7 +2954,7 @@
         (do (when (or badx (null? y)) (%bx-fail "SN"))
             (let ((n (%bx-width-of m y)) (name (bytes->str (List map (fn (_ b) (if (and (int< 96 b) (int< b 123)) (int- b 32) b)) (%bx-string v)))))
               (match
-                ((str=? name "SCRN:") (do (%bx-screen-width! m n) ()))
+                ((str=? name "SCRN:") (do (%bx-screen-width! m n) (when (%bx-key-line? m) (%bx-key-line! m)) ()))
                 ((str=? name "LPT1:") (do (%bx-printer-width! m n) ()))
                 (#t (%bx-fail "NM")))))
         (let ((n (if (null? v) (m get (lit width)) (%bx-byte m v))))
@@ -2824,6 +2963,7 @@
           (when bady (%bx-fail "FC"))
           (when (and (not (null? n)) (int= n 0)) (%bx-fail "FC"))
           (unless (null? n) (%bx-screen-width! m n))
+          (when (%bx-key-line? m) (%bx-key-line! m))
           ())))))
 
 ; WIDTH #N, W: file N's line width (F_WID), 255 a line with no end; ?BM
@@ -3049,6 +3189,9 @@
       ((eq? tag (lit cls)) (%bx-cls m (List second st) (List third st)))
       ((eq? tag (lit locate)) (%bx-locate m (List second st) (List third st)))
       ((eq? tag (lit color)) (%bx-color m (List second st) (List third st)))
+      ((eq? tag (lit key-line)) (%bx-key-line-set! m (List second st)))
+      ((eq? tag (lit key-list)) (%bx-key-list m))
+      ((eq? tag (lit key-text)) (%bx-key-text m (List second st) (List third st)))
       ((eq? tag (lit screen-mode)) (%bx-screen-mode m (List second st) (List third st)))
       ((eq? tag (lit pset)) (%bx-pset m (List ref 1 st) (List ref 2 st) (List ref 3 st) (List ref 4 st) (List ref 5 st)))
       ((eq? tag (lit line)) (%bx-gline m (List ref 1 st) (List ref 2 st) (List ref 3 st) (List ref 4 st)))
@@ -3849,7 +3992,8 @@
         ((eq? r (lit loaded)) ())
         ((eq? r (lit edit)) (%bx-edit m (m get (lit edit-line))))
         ((eq? r (lit system))
-          (let ((quit (m get-or () (lit exit)))) (unless (null? quit) (quit))))
+          (do (when (%bx-key-line? m) (%bx-screen-free! m))
+              (let ((quit (m get-or () (lit exit)))) (unless (null? quit) (quit)))))
         (#t (do (%bx-ready m)
                 (when (%bx-erredt? m r n) (%bx-edit m n))))))))
 
@@ -4053,10 +4197,12 @@
 ; Under AUTO each line is begun with its number, as GW-BASIC's screen
 ; shows it: handed to the machine's edit, which answers the line as
 ; typed, nil for ctrl-c; a machine with no edit prints the number and
-; types the next line after it.
+; types the next line after it.  With the key line on, the terminal is
+; held to the lines above it until the line has run.
 (def basic-type
   (fn (_ m text)
     (%bx-echoed m text)
+    (when (%bx-key-line? m) (%bx-screen-hold! m))
     (let ((go (fn (self text)
                 (let ((shown (m get-or () (lit auto-shown))))
                   (m set! (lit auto-shown) ())
@@ -4070,7 +4216,9 @@
                       (#t (let ((typed (edit shown)))
                             (m set! (lit col) 0)
                             (if (null? typed) (basic-auto-break! m) (self typed))))))))))
-      (go text))))
+      (go text)
+      (when (%bx-key-line? m) (%bx-screen-free! m))
+      ())))
 
 (provide basic/exec basic-machine basic-boot basic-boot-begin! basic-boot-prompt basic-boot-answer!
   basic-type basic-auto-break! basic-tape-file)

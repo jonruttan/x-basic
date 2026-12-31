@@ -570,6 +570,9 @@
       ; the attribute the screen starts in: white on black (PC-BASIC's
       ; COLOR, text mode)
       (lit screen-attr) 7
+      ; the function keys, their texts as PC-BASIC has them (keyboard.py):
+      ; the source leaves them to the OEM (GWRAM.ASM, STRTAB)
+      (lit keys) (list "LIST " "RUN\r" "LOAD\"" "SAVE\"" "CONT\r" ",\"LPT1:\"\r" "TRON\r" "TROFF\r" "KEY " "SCREEN 0,0,0\r")
       ; BEEP and SOUND, their notes kept (DONOTE)
       (lit sound) #t
       ; SCREEN 1 and 2 and their pixels kept (basic/pixels), as IBM's are
