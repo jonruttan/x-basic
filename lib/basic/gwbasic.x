@@ -522,7 +522,9 @@
       ; a block of PRMSIZ bytes (GWDATA.ASM), not in the variables
       (lit fn-block) 100
       ; RND with no argument is RND(1); ERR and ERL take none
-      (lit bare-calls) (list "RND" "ERR" "ERL" "CSRLIN")
+      (lit bare-calls) (list "RND" "ERR" "ERL" "CSRLIN" "INKEY$")
+      ; RETURN takes a line to go to
+      (lit return-line) #t
       ; CRUNCH puts a colon before ELSE and a + after WHILE, stores a number
       ; as a constant, and one after a word of LINRES as a line number
       (lit colon-before) (list "ELSE")
@@ -575,6 +577,17 @@
       ; the function keys, their texts as PC-BASIC has them (keyboard.py):
       ; the source leaves them to the OEM (GWRAM.ASM, STRTAB)
       (lit keys) (list "LIST " "RUN\r" "LOAD\"" "SAVE\"" "CONT\r" ",\"LPT1:\"\r" "TRON\r" "TROFF\r" "KEY " "SCREEN 0,0,0\r")
+      ; the keys KEY(N) traps, 14 (TRPKTB): the function keys, then the
+      ; cursor's.  Each key that sends no byte, as the terminal names it, its
+      ; number there and the byte INKEY$ gives after a zero byte, which the
+      ; source leaves to the OEM (INKMAP): IBM's, as PC-BASIC documents them.
+      (lit key-traps) 14
+      (lit key-codes)
+        (list (list (lit f1) 1 59) (list (lit f2) 2 60) (list (lit f3) 3 61) (list (lit f4) 4 62) (list (lit f5) 5 63)
+              (list (lit f6) 6 64) (list (lit f7) 7 65) (list (lit f8) 8 66) (list (lit f9) 9 67) (list (lit f10) 10 68)
+              (list (lit up) 11 72) (list (lit left) 12 75) (list (lit right) 13 77) (list (lit down) 14 80)
+              (list (lit home) () 71) (list (lit end) () 79) (list (lit page-up) () 73) (list (lit page-down) () 81)
+              (list (lit delete) () 83))
       ; BEEP and SOUND, their notes kept (DONOTE)
       (lit sound) #t
       ; SCREEN 1 and 2 and their pixels kept (basic/pixels), as IBM's are

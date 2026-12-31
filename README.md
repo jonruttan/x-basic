@@ -203,9 +203,20 @@ way (`lib/basic/gwbasic.x`), run by the same machine with
   texts on line 25, and everything else stays on the 24 lines above, so
   the terminal needs at least 25 lines. The texts at the start and the
   line's layout are PC-BASIC's, since the source leaves both to the
-  machine's maker. The line is off until `KEY ON`. Pressing a function
-  key doesn't type its text: the terminal's line editor reads the
-  keyboard, and it doesn't know them. `KEY(N)` isn't here yet.
+  machine's maker. The line is off until `KEY ON`. At the prompt,
+  pressing a function key doesn't type its text: the terminal's line
+  editor reads the keyboard, and it doesn't know them.
+- **Keys while a program runs.** `INKEY$`, as GIOKYB.ASM runs it: the
+  next key pressed, or an empty string. A function key gives its `KEY`
+  text a character at a time; one with no text, and the cursor keys,
+  Home, End, Page Up, Page Down and Delete, give a zero byte and IBM's
+  code. `KEY(N) ON`, `OFF` and `STOP` and `ON KEY(N) GOSUB` trap the
+  function keys (1 to 10) and the cursor's up, left, right and down (11
+  to 14), and `RETURN N` goes to a line. The terminal stops showing what
+  is typed from the first `INKEY$` or `KEY(N)` until the line has run.
+  Keys need a terminal: with input from a file or a pipe there are none.
+  A trapped key pressed while `INPUT` waits is the line editor's, not the
+  trap's.
 - **Graphics.** `SCREEN`, `PSET`, `PRESET`, `POINT` and `LINE`, as
   GENGRP.ASM runs them, `CIRCLE`, `PAINT`, and `GET` and `PUT` of a box
   of pixels, as ADVGRP.ASM does, and `DRAW`, its string read as
