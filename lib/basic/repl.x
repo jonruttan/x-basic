@@ -16,6 +16,7 @@
 (import x/type/dict)
 (import x/repl/line)
 (import x/repl/lang)
+(import x/reader/reader)
 (import x/repl/term)
 (import basic/cli basic-cli)
 (import basic/exec basic-machine basic-boot-begin! basic-boot-prompt basic-boot-answer! basic-type)
@@ -88,6 +89,26 @@
             (Lang use! "basic")))
       ())))
 
+; The seam a caller with no prompt runs a source through (Lang run,
+; run-input): the lines of the source the reader's input is on, to its end
+; or its closing fence, each typed into the machine as a line at the prompt
+; is, and none held past its turn.  A source answers no start-up question:
+; each takes what a blank answer gives.  Nothing is answered: a program
+; prints.
+(def basic-eval-input
+  (fn (_)
+    (let ((m (%basic-machine)))
+      (unless (null? (basic-boot-prompt m))
+        ((fn (self) (unless (null? (basic-boot-prompt m)) (basic-boot-answer! m "") (self))))
+        (%basic-register! ()))
+      ((fn (self)
+         (let ((line (Reader line)))
+           (unless (Reader eof? line)
+             (m set! (lit col) 0)
+             (basic-type m line)
+             (self)))))
+      ())))
+
 ; The lang registered with PROMPT, nil for none: the editor shows the
 ; start-up questions as the prompt, and nothing once the machine is ready
 (def %basic-register!
@@ -97,7 +118,8 @@
             (pair (lit %repl-prompt-more) "")
             (pair (lit %repl-paint) ())
             (pair (lit %repl-complete) ())
-            (pair (lit %repl-eval-line) basic-eval-line)))))
+            (pair (lit %repl-eval-line) basic-eval-line)
+            (pair (lit %repl-eval-input) basic-eval-input)))))
 
 ; The first prompt is the dialect's first start-up question, none for a
 ; dialect that asks nothing
@@ -121,4 +143,4 @@
 (def basic-leads?
   (fn (_) (guard (_ #t) (str=? %lang-lead "basic"))))
 
-(provide basic/repl basic-eval-line basic-repl-register! basic-repl-start! basic-repl-settings! basic-leads?)
+(provide basic/repl basic-eval-line basic-eval-input basic-repl-register! basic-repl-start! basic-repl-settings! basic-leads?)
