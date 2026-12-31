@@ -95,7 +95,7 @@ PAINT (1,1),1,256
 Illegal function call
 Ok
 PAINT (1,1),1,
-Syntax error
+Missing operand
 Ok
 PAINT (1,1),,,
 Syntax error

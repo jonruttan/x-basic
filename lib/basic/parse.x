@@ -202,7 +202,9 @@
 
 (def %bp-primary
   (fn (_ d ts)
-    (let ((t (if (null? ts) (%bp-fail) (first ts))))
+    ; a statement that ends where a value starts is the dialect's own error
+    ; (EVAL)
+    (let ((t (if (%bp-end? ts) (Err raise (lit basic) (d get-or "SN" (lit no-operand))) (first ts))))
       (match
         ((eq? (first t) (lit str))
           (let ((text (List second t)))
@@ -854,7 +856,7 @@
 
 ; N graphics arguments after TS as (ARGS . TOKENS), each nil when not
 ; given: at the statement's end, or with a comma after the one before it
-; (ATRSCN, CGTCNT).  A comma with nothing after it is ?SN.
+; (ATRSCN, CGTCNT).  A comma with nothing after it is ?MO.
 (def %bp-graphics-args
   (fn (_ d ts n)
     (let ((go (fn (self ts n got)
@@ -935,14 +937,14 @@
                 (if (%bp-end? ts) (pair (List reverse acc) ts) (self (rest ts) (pair (first ts) acc))))))
       (go ts ()))))
 
-; A DEF's formula: its expression, or bad when it does not parse whole.
+; A DEF's formula: its expression, or (bad CODE) when it does not parse whole.
 ; DEF skips the formula's text as DATA does and FN reads it, so its error
 ; is the call's.
 (def %bp-formula
   (fn (_ d ts)
-    (guard (e (if (eq? (Err label e) (lit basic)) (lit bad) (error e)))
+    (guard (e (if (eq? (Err label e) (lit basic)) (list (lit bad) (Err text e)) (error e)))
       (let ((got (basic-parse-expr d ts)))
-        (if (null? (rest got)) (first got) (lit bad))))))
+        (if (null? (rest got)) (first got) (list (lit bad) "SN"))))))
 
 ; The parameters of a DEF, read from after its "(" to the ")" (SCNLIS):
 ; (NAMES . REST)
@@ -964,7 +966,7 @@
     (let ((params (if (%bp-c? (rest name) "(") (%bp-params d (rest (rest name))) (pair () (rest name)))))
       (let ((rest-of (%bp-to-colon (rest params))))
         (pair (list (list (lit def) (first name) (first params)
-                          (if (%bp-kw? (first rest-of) "=") (%bp-formula d (rest (first rest-of))) (lit bad))))
+                          (if (%bp-kw? (first rest-of) "=") (%bp-formula d (rest (first rest-of))) (list (lit bad) "SN"))))
               (rest rest-of))))))
 
 (def %bp-def
@@ -1224,7 +1226,7 @@
                 (#t (pair (list (list (lit todo) word)) ()))))))))))
 
 ; A line's tokens as its statements.  Parsing stops at the first statement
-; that does not parse, which becomes (bad "SN").
+; that does not parse, which becomes (bad CODE).
 (def basic-parse-line
   (fn (_ d ts)
     (let ((go (fn (self ts acc)
@@ -1232,10 +1234,10 @@
                   ((null? ts) (List reverse acc))
                   ((%bp-c? ts ":") (self (rest ts) acc))
                   (#t
-                    (let ((got (guard (e (if (eq? (Err label e) (lit basic)) () (error e)))
+                    (let ((got (guard (e (if (eq? (Err label e) (lit basic)) (list (lit bad) (Err text e)) (error e)))
                                  (let ((r (%bp-statement d ts)))
                                    (if (%bp-end? (rest r)) r (%bp-fail))))))
-                      (if (null? got) (List reverse (pair (list (lit bad) "SN") acc))
+                      (if (eq? (first got) (lit bad)) (List reverse (pair got acc))
                         (self (rest got) (List append (List reverse (first got)) acc)))))))))
       (go ts ()))))
 

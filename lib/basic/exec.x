@@ -914,7 +914,7 @@
       (let ((var (first d)))
         (let ((old (%bx-number-of m var)))
           (%bx-set! m (list (lit var) var) x)
-          (let ((v (if (eq? (List second d) (lit bad)) (%bx-fail "SN")
+          (let ((v (if (eq? (first (List second d)) (lit bad)) (%bx-fail (List second (List second d)))
                      (let ((here (m get (lit index))))
                        ; the formula's string constants are in the DEF's line
                        (m set! (lit index) (List third d))
@@ -928,7 +928,7 @@
 ; is, so its string constants are the DEF line's
 (def %bx-formula
   (fn (_ m d)
-    (if (eq? (List second d) (lit bad)) (%bx-fail "SN")
+    (if (eq? (first (List second d)) (lit bad)) (%bx-fail (List second (List second d)))
       (let ((here (m get (lit index))))
         (m set! (lit index) (List third d))
         (let ((v (%bx-eval m (List second d))))

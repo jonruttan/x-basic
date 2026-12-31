@@ -533,6 +533,8 @@
       ; LIST spells a line from its crunched bytes
       (lit list-text) %gw-buflin
       (lit line-cut) %gw-line-cut
+      ; a statement that ends where a value starts is Missing operand (EVAL)
+      (lit no-operand) "MO"
       ; a syntax error's line put back to be corrected after Ok (ERREDT),
       ; and EDIT
       (lit erredt) #t
