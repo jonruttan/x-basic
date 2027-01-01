@@ -769,7 +769,7 @@
         (do (%bx-fac! m a) (mem-poke! mem (d get (lit valtyp)) 0))
         (mem-poke! mem (d get (lit valtyp)) 255))
       (guard (e (if (eq? (Err label e) (lit cpu)) (Err raise (lit basic-todo) (Err text e)) (error e)))
-        (cpu-call! (cpu-make (mem-at mem (lit bytes))) (d get (lit usrpok)) (%bx-usr-hooks m)))
+        (cpu-call! (cpu-make (mem-at mem (lit bytes))) (d get (lit usrpok)) (%bx-usr-hooks m) (fn (_) (%bx-look! m))))
       (if (int= (mem-peek mem (d get (lit valtyp))) 0) (%bx-fac m) (%bx-fail "TM")))))
 
 ; The word W's digits, BITS to a digit and the top one taking what is
@@ -1283,7 +1283,7 @@
     (let ((crt (m get (lit crt))))
       (match
         ((null? crt) (m set! (lit line-before) ()))
-        ((null? line) ())
+        ((null? line) (crt-write! crt "\n"))
         (#t (do (crt-write! crt line) (crt-write! crt "\n")))))
     line))
 
@@ -1311,14 +1311,14 @@
                         (#t (do (%bx-out m extra) (%bx-newline m) ()))))
                     ((null? items)
                       (let ((more (%bx-reply m "?? ")))
-                        (if (or (null? more) (= (Str8 length more) 0)) (lit end)
+                        (if (or (null? more) (= (Str8 length more) 0)) (if (null? more) (%bx-unanswered m) (lit end))
                           (self targets (basic-items more)))))
                     (#t
                       (let ((v (%bx-item m (List second (first targets)) (first items) ())))
                         (if (null? v) (lit redo)
                           (do (%bx-set! m (first targets) v)
                               (self (rest targets) (rest items))))))))))
-        (if (or (null? first-reply) (= (Str8 length first-reply) 0)) (lit end)
+        (if (or (null? first-reply) (= (Str8 length first-reply) 0)) (if (null? first-reply) (%bx-unanswered m) (lit end))
           (let ((r (go targets (basic-items first-reply))))
             (if (eq? r (lit redo))
               (do (%bx-out m (%bx-dialect m (lit redo-text))) (%bx-newline m)
@@ -1333,7 +1333,7 @@
     (%bx-out m (if (null? prompt) "" prompt))
     (unless (%bx-string-name? m (List second target)) (%bx-fail "TM"))
     (let ((line (%bx-reply m "")))
-      (if (null? line) (lit end)
+      (if (null? line) (%bx-unanswered m)
         (do (%bx-set! m target (%bx-text-of line)) ())))))
 
 ; WRITE: each value, a string in quotes and a number as FOUT makes it
@@ -1479,6 +1479,7 @@
         (when (null? found) (%bx-fail "FF"))
         (List for-each
           (fn (_ x)
+            (%bx-look! m)
             (%bx-out m (bytes->str (files-shown (first x))))
             (let ((width (m get (lit width))))
               (if (and (not (null? width)) (not (int< (int+ (m get (lit col)) 14) width)))
@@ -1950,6 +1951,43 @@
           (%bx-newline m))
         (List range 0 (Vector length keys)))
       ())))
+
+; --- ctrl-c ---------------------------------------------------------------
+
+; A machine's broken, when it has one, answers whether ctrl-c was pressed
+; since it was last asked.  It is asked before each statement (CHKINT), and
+; inside those that may run long, so a statement is left only where it may
+; be run again; the run ends there as at a STOP (CNTCCN, STPEND).
+(def %bx-look!
+  (fn (_ m)
+    (let ((broken (m get-or () (lit broken))))
+      (when (and (not (null? broken)) (broken)) (Err raise (lit basic-break) "")))))
+
+; The run left at ctrl-c: the keys waiting and the sound dropped (ITSCTC),
+; no function running, and CONT to start the statement again.  The line
+; typed has nothing to continue, and some dialects say nothing of it.
+(def %bx-broken
+  (fn (_ m)
+    (%bx-keys-forget! m)
+    (%bx-sound-reset! m)
+    (m set! (lit frame) ())
+    (match
+      ((not (null? (m get (lit line)))) (do (m set! (lit cont) (m get (lit running))) (lit stop)))
+      (((m get (lit dialect)) get-or #t (lit direct-break)) (lit stop))
+      (#t (lit end)))))
+
+; %bx-look! between the lines of a LIST, which is left as the line typed is
+; where a break there is not told (LIST4)
+(def %bx-look-listing!
+  (fn (_ m)
+    (let ((line (m get (lit line))))
+      (unless ((m get (lit dialect)) get-or #t (lit direct-break)) (m set! (lit line) ()))
+      (%bx-look! m)
+      (m set! (lit line) line))))
+
+; What a statement answers that had no reply: it ends the run, as a break
+; when ctrl-c was why
+(def %bx-unanswered (fn (_ m) (%bx-look! m) (lit end)))
 
 ; --- the keyboard while a program runs -------------------------------------
 
@@ -2463,7 +2501,8 @@
                       (let ((go (fn (self front back)
                                   (match
                                     ((not (null? front))
-                                      (self (rest front) (List append (List reverse (entry (first front))) back)))
+                                      (do (%bx-look! m)
+                                          (self (rest front) (List append (List reverse (entry (first front))) back))))
                                     ((not (null? back)) (self (List reverse back) ()))
                                     (#t ())))))
                         (go (pair (List append first-entry (list #f)) (entry (List append first-entry (list #t)))) ())))))))))))))
@@ -3019,7 +3058,7 @@
                            (let ((got (%bx-value m text)))
                              (if (or (null? got) (not (null? (rest got)))) (self) (first got))))))))))
         (let ((n (if (null? e) (ask) (%bx-number (%bx-eval m e)))))
-          (if (null? n) (lit end)
+          (if (null? n) (%bx-unanswered m)
             (do (m set! (lit rnd) (f ((%bx-kit m (lit integer)) n) (m get (lit rnd))))
                 ())))))))
 
@@ -3043,6 +3082,7 @@
     (%bx-prochk m)
     (List for-each
       (fn (_ line)
+        (%bx-look-listing! m)
         (when (and (or (null? from) (not (int< (first line) from)))
                    (or (null? to) (not (int< to (first line)))))
           (m set! (lit dot) (first line))
@@ -3313,6 +3353,7 @@
       (let ((and-mask (%bx-byte m (%bx-eval m m1))))
         (let ((eor-mask (if (null? m2) 0 (%bx-byte m (%bx-eval m m2)))))
           (let ((go (fn (self)
+                      (%bx-look! m)
                       (let ((b (mem-peek (%bx-mem m) at)))
                         (when (int= 0 (int& (int- (int| b eor-mask) (int& b eor-mask)) and-mask))
                           (self))))))
@@ -3339,7 +3380,7 @@
                   (do (when extra (%bx-out m (%bx-dialect m (lit extra-text))) (%bx-newline m)) ())
                   (let ((k ((m get (lit key)))))
                     (when (and (null? (m get (lit crt))) (not (null? k))) (%bx-line-before! m (bytes->str (list k))))
-                    (if (null? k) (lit end)
+                    (if (null? k) (%bx-unanswered m)
                       (if (%bx-string-name? m (List second (first ts)))
                         (do (%bx-set! m (first ts) (%bx-text (list k)))
                             (self (rest ts) #f))
@@ -4078,7 +4119,7 @@
 
 ; Run from POS to an END, a STOP or the program's end: answers end or stop,
 ; or loaded after a LOAD.  While ON ERROR is set each statement runs under
-; the trap.
+; the trap.  Ctrl-C ends it as a STOP does.
 (def %bx-run
   (fn (_ m pos)
     (let ((go (fn (self pos)
@@ -4089,6 +4130,8 @@
                       ((not (null? due)) (self (%bx-event-take! m due pos)))
                       ((null? sts) (self (%bx-next-line m index)))
                       (#t (do
+                        (m set! (lit running) pos)
+                        (%bx-look! m)
                         (%bx-event-poll! m)
                         (%bx-sweep m)
                         (m set! (lit index) index)
@@ -4109,7 +4152,8 @@
                             ((or (eq? r (lit end)) (eq? r (lit stop)))
                               (do (m set! (lit cont) (pair index (rest sts))) r))
                             (#t (self r))))))))))))
-      (go pos))))
+      (guard (e (if (eq? (Err label e) (lit basic-break)) (%bx-broken m) (error e)))
+        (go pos)))))
 
 ; --- a line typed ---------------------------------------------------------
 

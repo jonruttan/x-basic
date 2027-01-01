@@ -32,6 +32,7 @@
 (def %basic-reply
   (fn (_ shown)
     (let ((line (Line read shown)))
+      (when (eq? line (lit cancel)) (%basic-session set! (lit cancelled) #t))
       (if (or (eq? line (lit eof)) (eq? line (lit cancel))) () line))))
 
 ; A key read for GET: the terminal raw so the key comes without Enter, its
@@ -45,24 +46,40 @@
         (if (null? b) ()
           (do (basic-term-out (bytes->str (list (first b)))) (first b)))))))
 
+; The terminal and ctrl-c as a line typed runs, until %basic-line-end!.
+; Ctrl-C is only noted, for the machine to ask after (%basic-broken?), and
+; the terminal does not show it.  The terminal's settings before are the
+; session's 'cooked, nil with no terminal, and its 'keys whether the
+; program is reading keys.
+(def %basic-line-begin!
+  (fn (_)
+    (%basic-session set! (lit cancelled) #f)
+    (%basic-session set! (lit keys) #f)
+    (%basic-session set! (lit cooked) (Term settings 0))
+    (unless (null? (%basic-session get (lit cooked))) (Term modes! 0 (list (pair (lit echoctl) #f))))
+    (Sys catch-signal (Sys sigint))))
+
+(def %basic-line-end!
+  (fn (_)
+    (sigint-install)
+    (unless (null? (%basic-session get-or () (lit cooked))) (Term apply! 0 (%basic-session get (lit cooked))))))
+
+; Whether ctrl-c was pressed since the last look: a signal while the line
+; runs, or the key that ended the editor's line
+(def %basic-broken?
+  (fn (_)
+    (if (%basic-session get (lit cancelled)) (do (%basic-session set! (lit cancelled) #f) #t)
+      (Sys take-signal (Sys sigint)))))
+
 ; The terminal as a running line reads its keys, from the first it looks
-; for until the line has run: each key at once and not shown, Enter a
-; return, and the signal keys and the output as they were.  Its settings
-; before are the session's 'cooked.
+; for: each key at once and not shown, Enter a return, and the signal keys
+; and the output as they were
 (def %basic-keys-begin!
   (fn (_)
-    (when (null? (%basic-session get-or () (lit cooked)))
-      (let ((saved (Term settings 0)))
-        (unless (null? saved)
-          (%basic-session set! (lit cooked) saved)
-          (Term modes! 0 (list (pair (lit icanon) #f) (pair (lit echo) #f) (pair (lit icrnl) #f)
-                               (pair (lit vmin) 1) (pair (lit vtime) 0))))))))
-
-(def %basic-keys-end!
-  (fn (_)
-    (unless (null? (%basic-session get-or () (lit cooked)))
-      (Term apply! 0 (%basic-session get (lit cooked)))
-      (%basic-session set! (lit cooked) ()))))
+    (unless (or (%basic-session get (lit keys)) (null? (%basic-session get (lit cooked))))
+      (%basic-session set! (lit keys) #t)
+      (Term modes! 0 (list (pair (lit icanon) #f) (pair (lit echo) #f) (pair (lit icrnl) #f)
+                           (pair (lit vmin) 1) (pair (lit vtime) 0))))))
 
 ; The next byte the terminal has waiting, nil when there is none
 (def %basic-byte
@@ -119,18 +136,20 @@
         (m set! (lit fold-case) (s get (lit fold-case)))
         (when (Line available?) (m set! (lit edit) %basic-edit))
         (m set! (lit poll) %basic-poll)
-        (m set! (lit exit) (fn (_) (do (%basic-keys-end!) (Sys exit 0))))
+        (m set! (lit broken) %basic-broken?)
+        (m set! (lit exit) (fn (_) (do (%basic-line-end!) (Sys exit 0))))
         (unless (null? (s get (lit tape))) (m set! (lit tape) (s get (lit tape))))
         (basic-boot-begin! m)
         (%basic-session set! (lit m) m)))
     (%basic-session get (lit m))))
 
-; A line typed into the machine, the terminal put back as it was after it,
-; and after a ctrl-c that ends it
+; A line typed into the machine, the terminal and ctrl-c put back after it,
+; and after an error that ends it
 (def %basic-type-line
   (fn (_ m line)
-    (guard (e (do (%basic-keys-end!) (error e))) (basic-type m line))
-    (%basic-keys-end!)))
+    (%basic-line-begin!)
+    (guard (e (do (%basic-line-end!) (error e))) (basic-type m line))
+    (%basic-line-end!)))
 
 ; The seam the editor calls with a finished line: an answer to the start-up
 ; question the prompt shows, or a line typed into the started machine
@@ -160,7 +179,7 @@
          (let ((line (Reader line)))
            (unless (Reader eof? line)
              (m set! (lit col) 0)
-             (basic-type m line)
+             (%basic-type-line m line)
              (self)))))
       ())))
 

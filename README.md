@@ -48,7 +48,12 @@ The 6502 dialect (`lib/basic/m6502.x`):
   `LIST`, `NEW`, `CLEAR`, `NULL`, `POKE`, `WAIT`, `GET`, `SAVE`, `LOAD`,
   and `DEF FN` with `FN` calls. `GET` waits for a key, which the terminal shows, as a
   KIM's does. A `WAIT` that does not hold at once waits for ever: only
-  the program writes the memory it watches.
+  the program writes the memory it watches, and ctrl-c leaves it.
+- **Ctrl-C.** It ends a run between two statements, as `STOP` does, with
+  the line in the message, and `CONT` goes on from there. `INPUT`, `GET`,
+  `WAIT`, `LIST`, `USR` and GW-BASIC's `PAINT` and `FILES` are left part
+  way, and `CONT` begins the statement again. In GW-BASIC a line typed,
+  and a `LIST`, end with no `Break`.
 - **Functions.** `SGN INT ABS LEN STR$ VAL ASC CHR$ LEFT$ RIGHT$ MID$
   POS FRE PEEK USR`, and `SQR RND LOG EXP SIN COS TAN ATN` with `^` as
   `EXP(Y*LOG(X))`, step for step from the source's tables

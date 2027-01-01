@@ -602,6 +602,8 @@
       (lit todo-text) (fn (_ word) (Str8 append word " is not in x-basic yet"))
       (lit in-text) " in "
       (lit break-text) "Break"
+      ; ctrl-c in a line typed ends it with no Break (CNTCCN)
+      (lit direct-break) #f
       (lit redo-text) "?Redo from start"
       ; RANDOMIZE with no formula asks for the seed (RANMES)
       (lit seed-text) "Random number seed (-32768 to 32767)"

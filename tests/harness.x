@@ -184,10 +184,13 @@
       (let ((in (fn (_ shown)
                   (%basic-last set! (lit shown) (pair shown (%basic-last get (lit shown))))
                   (let ((r (left get (lit replies))))
-                    (if (null? r) ()
-                      (do (left set! (lit replies) (rest r))
+                    (match
+                      ((null? r) ())
+                      ; no reply, the line left
+                      ((null? (first r)) (do (left set! (lit replies) (rest r)) (basic-term-out "\n") ()))
+                      (#t (do (left set! (lit replies) (rest r))
                           (basic-term-out (first r)) (basic-term-out "\n")
-                          (first r))))))
+                              (first r)))))))
             (key (fn (_)
                    (let ((k (left get (lit keys))))
                      (if (null? k) ()
@@ -202,7 +205,9 @@
           (m set! (lit file-prefix) (%gw-file-prefix))
           (unless (null? edit)
             (m set! (lit edit) (first edit))
-            (unless (null? (rest edit)) (m set! (lit poll) (List second edit))))
+            (unless (null? (rest edit))
+              (m set! (lit poll) (List second edit))
+              (unless (null? (rest (rest edit))) (m set! (lit broken) (List third edit)))))
           (m set! (lit exit) (fn (_) (left set! (lit ended) #t)))
           (when boot (basic-boot m))
           (List for-each
@@ -255,6 +260,17 @@
         (fn (_)
           (if (null? left) ()
             (let ((k (first left))) (set! left (rest left)) k)))))))
+
+; TEXT typed into a new machine for DIALECT, REPLIES given as it asks, nil
+; for one left with ctrl-c, and LOOKS whether ctrl-c has been pressed at
+; each look for it, #f after the last
+(def %basic-typed-broken
+  (fn (_ dialect text replies looks)
+    (let ((left looks))
+      (%basic-typed-boot dialect #f #t text replies "" () (fn (_) ())
+        (fn (_)
+          (if (null? left) #f
+            (let ((l (first left))) (set! left (rest left)) l)))))))
 
 ; TEXT's tokens in GW-BASIC
 (def %gw-tokens (fn (_ text) (basic-lex gwbasic-dialect text)))

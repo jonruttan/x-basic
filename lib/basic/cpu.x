@@ -20,7 +20,7 @@
 (import x/type/vector)
 (import x/type/dict)
 (import x/type/err)
-(import x/core/doors int+ int- int< int= int& int| int<< int>>)
+(import x/core/doors int+ int- int% int< int= int& int| int<< int>>)
 
 (def %cpu-c 1)
 (def %cpu-z 2)
@@ -312,12 +312,16 @@
 ; How many instructions run between collects
 (def %cpu-sweep-every 65536)
 
+; How many instructions run between calls of cpu-call!'s LOOK
+(def %cpu-look-every 256)
+
 ; The routine at ADDR called as JSR calls it, run to the RTS that returns
 ; from it, HOOKS a dict of address -> (fn (_ cpu)) run in place of the code
-; there.  BRK or an undocumented opcode raises a label 'cpu Err naming its
+; there.  LOOK, when given, is called as the code runs, and leaves it by
+; raising.  BRK or an undocumented opcode raises a label 'cpu Err naming its
 ; byte and address.
 (def cpu-call!
-  (fn (_ c addr hooks)
+  (fn (_ c addr hooks . look)
     ; a return address pushed as JSR pushes one, then the run stops at the
     ; RTS that pulls it
     (%cpu-push! c 255)
@@ -328,6 +332,7 @@
         (let ((go (fn (self k)
                     (let ((pc (c get (lit pc))))
                       (when (int= k %cpu-sweep-every) (Heap collect))
+                      (when (and (not (null? look)) (int= (int% k %cpu-look-every) 0)) ((first look)))
                       (if (hooks has? pc)
                         (do ((hooks get pc) c)
                             (unless (rts) (self (int& (int+ k 1) 131071))))
