@@ -127,7 +127,8 @@
 ; in answer to INPUT, shown as they are read.  FOLD is the machine's
 ; fold-case; BOOT, whether the machine is started first, REPLIES then
 ; answering its questions.  KEYS are the keys GET reads, each shown as it
-; is read.  EDIT, when given, is the machine's edit.  The lines after one
+; is read.  EDIT, when given, is the machine's edit, and a second after it
+; the machine's poll.  The lines after one
 ; that ends the session (SYSTEM) are not typed.  A line that is
 ; %basic-ctrl-c is not shown: the machine's break is called.
 ; TEXT with each escape byte shown as <ESC> and each bell as <BEL>
@@ -192,7 +193,9 @@
           (m set! (lit fold-case) fold)
           (m set! (lit tape) (%basic-tape))
           (m set! (lit file-prefix) (%gw-file-prefix))
-          (unless (null? edit) (m set! (lit edit) (first edit)))
+          (unless (null? edit)
+            (m set! (lit edit) (first edit))
+            (unless (null? (rest edit)) (m set! (lit poll) (List second edit))))
           (m set! (lit exit) (fn (_) (left set! (lit ended) #t)))
           (when boot (basic-boot m))
           (List for-each
@@ -234,6 +237,17 @@
               (set! left (rest left))
               (unless (null? e) (basic-term-out e) (basic-term-out "\n"))
               e)))))))
+
+; TEXT typed into a new GW-BASIC machine, KEYS pressed while its lines run:
+; what each look at the keyboard finds, a byte, a key's name, or nil for no
+; key, and none after the last
+(def %gw-typed-pressing
+  (fn (_ text keys)
+    (let ((left keys))
+      (%basic-typed-boot gwbasic-dialect #f #t text () "" ()
+        (fn (_)
+          (if (null? left) ()
+            (let ((k (first left))) (set! left (rest left)) k)))))))
 
 ; TEXT's tokens in GW-BASIC
 (def %gw-tokens (fn (_ text) (basic-lex gwbasic-dialect text)))

@@ -18,6 +18,7 @@
 (import x/repl/lang)
 (import x/reader/reader)
 (import x/repl/term)
+(import x/core/doors int=)
 (import basic/cli basic-cli)
 (import basic/exec basic-machine basic-boot-begin! basic-boot-prompt basic-boot-answer! basic-type)
 (import basic/term basic-term-out basic-term-zeros)
@@ -41,6 +42,50 @@
         (Term restore! 0 saved)
         (if (null? b) ()
           (do (basic-term-out (bytes->str (list (first b)))) (first b)))))))
+
+; The terminal as a running line reads its keys, from the first it looks
+; for until the line has run: each key at once and not shown, Enter a
+; return, and the signal keys and the output as they were.  Its settings
+; before are the session's 'cooked.
+(def %basic-keys-begin!
+  (fn (_)
+    (when (null? (%basic-session get-or () (lit cooked)))
+      (let ((saved (Term settings 0)))
+        (unless (null? saved)
+          (%basic-session set! (lit cooked) saved)
+          (Term modes! 0 (list (pair (lit icanon) #f) (pair (lit echo) #f) (pair (lit icrnl) #f)
+                               (pair (lit vmin) 1) (pair (lit vtime) 0))))))))
+
+(def %basic-keys-end!
+  (fn (_)
+    (unless (null? (%basic-session get-or () (lit cooked)))
+      (Term apply! 0 (%basic-session get (lit cooked)))
+      (%basic-session set! (lit cooked) ()))))
+
+; The next byte the terminal has waiting, nil when there is none
+(def %basic-byte
+  (fn (_)
+    (if (null? (Sys poll (list (list 0 (lit in))) 0)) ()
+      (let ((b (Sys fd-read 0 1))) (if (null? b) () (first b))))))
+
+; The machine's poll: the next key pressed, a byte or the name of a key that
+; sends none, nil when none is waiting or there is no terminal, whose input
+; is the lines still to be typed.  A key's escape sequence is written at
+; once, so an escape with nothing waiting after it is the Escape key, and
+; the byte 127 is the Backspace key.
+(def %basic-poll
+  (fn (_)
+    (%basic-keys-begin!)
+    (if (null? (%basic-session get-or () (lit cooked))) ()
+      (let ((b (%basic-byte)))
+        (match
+          ((null? b) ())
+          ((int= b 127) 8)
+          ((int= b 27)
+            (let ((left (list b)))
+              (let ((k (Term key (fn (_) (if (null? left) (%basic-byte) (do (set! left ()) b))))))
+                (if (eq? k (lit escape)) b k))))
+          (#t b))))))
 
 ; The session's settings, as basic-cli gives them: those main set from the
 ; run's command line, else the environment's alone, read when asked (the
@@ -71,11 +116,19 @@
             (s (%basic-settings)))
         (m set! (lit fold-case) (s get (lit fold-case)))
         (when (Line available?) (m set! (lit edit) %basic-edit))
-        (m set! (lit exit) (fn (_) (Sys exit 0)))
+        (m set! (lit poll) %basic-poll)
+        (m set! (lit exit) (fn (_) (do (%basic-keys-end!) (Sys exit 0))))
         (unless (null? (s get (lit tape))) (m set! (lit tape) (s get (lit tape))))
         (basic-boot-begin! m)
         (%basic-session set! (lit m) m)))
     (%basic-session get (lit m))))
+
+; A line typed into the machine, the terminal put back as it was after it,
+; and after a ctrl-c that ends it
+(def %basic-type-line
+  (fn (_ m line)
+    (guard (e (do (%basic-keys-end!) (error e))) (basic-type m line))
+    (%basic-keys-end!)))
 
 ; The seam the editor calls with a finished line: an answer to the start-up
 ; question the prompt shows, or a line typed into the started machine
@@ -83,7 +136,7 @@
   (fn (_ line)
     (let ((m (%basic-machine)))
       (m set! (lit col) 0)
-      (if (null? (basic-boot-prompt m)) (basic-type m line)
+      (if (null? (basic-boot-prompt m)) (%basic-type-line m line)
         (do (basic-boot-answer! m line)
             (%basic-register! (basic-boot-prompt m))
             (Lang use! "basic")))

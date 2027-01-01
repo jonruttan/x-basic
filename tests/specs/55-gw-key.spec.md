@@ -131,10 +131,10 @@ RUN
 
 ## errors
 
-### no such key, a number for a text, none, more after ON, and a key's event
+### no such key, a number for a text, none, and more after ON
 
 ```x
-(do (%gw-typed "KEY 0,\"A\"\nKEY 11,\"A\"\nKEY 1,2\nKEY 1\nKEY ON 5\nKEY(1) ON")
+(do (%gw-typed "KEY 0,\"A\"\nKEY 11,\"A\"\nKEY 1,2\nKEY 1\nKEY ON 5")
     ())
 ```
 ---
@@ -153,9 +153,6 @@ Syntax error
 Ok
 KEY ON 5
 Syntax error
-Ok
-KEY(1) ON
-KEY(N) is not in x-basic yet
 Ok
 ```
 
