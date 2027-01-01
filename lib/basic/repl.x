@@ -26,10 +26,12 @@
 ; The session's machine, made when the first line is typed
 (def %basic-session (Dict make))
 
-; A line read for INPUT, nil when the reader gives up
+; A line read for INPUT, nil when the reader gives up.  The line editor draws
+; its line from the first column, so SHOWN, the text there already, is its
+; prompt.
 (def %basic-reply
-  (fn (_)
-    (let ((line (Line read "")))
+  (fn (_ shown)
+    (let ((line (Line read shown)))
       (if (or (eq? line (lit eof)) (eq? line (lit cancel))) () line))))
 
 ; A key read for GET: the terminal raw so the key comes without Enter, its
