@@ -290,3 +290,25 @@
 
 ; The number OP makes of the numbers A and B read, printed
 (def %gw-op (fn (_ op a b) (m86->str (op (%gw-read a) (%gw-read b)))))
+
+(import x/reader/reader)
+(import x/repl/lang)
+(import basic/repl basic-repl-register!)
+(basic-repl-register!)
+
+; TEXT written to a fresh file and F called with the file as the reader's
+; input; the file removed
+(def %basic-source
+  (fn (_ text f)
+    (let ((t (File temp "/tmp/x-spec-basic-")))
+      (File close (first t))
+      (File write-all (rest t) text)
+      (let ((r (guard (e (do (File unlink (rest t)) (error e)))
+                 (Reader with-file (rest t) f))))
+        (File unlink (rest t))
+        r))))
+
+; TEXT's lines typed into the session's machine as a source on the
+; reader's input
+(def %basic-in
+  (fn (_ text) (%basic-source text (fn (_) (Lang run-input "basic")))))
