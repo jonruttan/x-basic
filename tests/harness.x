@@ -170,12 +170,19 @@
         (let ((kept (List reverse (List drop-while (fn (_ l) (int= (Str8 length l) 0)) (List reverse lines)))))
           (basic-term-out (Str8 join "" (List map (fn (_ l) (Str8 append l "|\n")) kept))))))))
 
+; The text each line was read after, a line each between bars, in order
+(def %basic-shown-before-replies
+  (fn (_)
+    (List for-each (fn (_ s) (basic-term-out (Str8 append "|" s "|\n"))) (List reverse (%basic-last get (lit shown))))))
+
 (def %basic-typed-boot
   (fn (_ dialect boot fold text replies keys . edit)
     (let ((left (Dict make)))
       (left set! (lit replies) replies)
       (left set! (lit keys) (List map (fn (_ i) (str-byte-ref keys i)) (List range 0 (Str8 length keys))))
-      (let ((in (fn (_)
+      (%basic-last set! (lit shown) ())
+      (let ((in (fn (_ shown)
+                  (%basic-last set! (lit shown) (pair shown (%basic-last get (lit shown))))
                   (let ((r (left get (lit replies))))
                     (if (null? r) ()
                       (do (left set! (lit replies) (rest r))
