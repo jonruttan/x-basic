@@ -12,11 +12,13 @@
 
 (module basic/term)
 (import x/sys/file)
+(import x/sys/stream)
 (import x/core/doors int< int- str-make str-byte-len)
 
-; TEXT written
+; TEXT written to the output the session is on: descriptor 1, or the one a
+; caller has redirected it to (Stream with-fd)
 (def basic-term-out
-  (fn (_ text) (File write 1 text (str-byte-len text))))
+  (fn (_ text) (File write (Stream output-fd) text (str-byte-len text))))
 
 ; Zero bytes, read from /dev/zero when first needed: str-make's bytes are
 ; spaces
@@ -46,6 +48,6 @@
         (go n)))))
 
 ; N zero bytes written
-(def basic-term-zeros (fn (_ n) (basic-zeros-to 1 n)))
+(def basic-term-zeros (fn (_ n) (basic-zeros-to (Stream output-fd) n)))
 
 (provide basic/term basic-term-out basic-term-zeros basic-zeros-to)
