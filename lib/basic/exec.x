@@ -45,7 +45,7 @@
   files-wild? files-matching files-named files-shown files-file? files-there? files-kill! files-rename!
   files-write-bytes! files-binary-byte files-record!)
 (import basic/cpu cpu-make cpu-call!)
-(import basic/crt crt-make crt-clear! crt-locate! crt-attr crt-attr! crt-rows crt-cols crt-row crt-col crt-at crt-attr-at
+(import basic/crt crt-make crt-line-bytes crt-clear! crt-locate! crt-attr crt-attr! crt-rows crt-cols crt-row crt-col crt-at crt-attr-at
   crt-write! crt-window crt-window!)
 (import basic/pixels pixels-make pixels-cols pixels-rows pixels-clear! pixels-in? pixels-at pixels-set!)
 (import basic/parse basic-parse-line basic-parse-expr basic-parse-value basic-items basic-parse-common)
@@ -65,7 +65,8 @@
 (def basic-tape-file "basic.tape")
 
 ; A machine for DIALECT, writing text with OUT and N zero bytes with
-; (ZEROS N), reading lines with IN (a function answering the next line, or
+; (ZEROS N), reading lines with IN (given the text on the terminal's line
+; before the cursor, which the line is typed after; the next line, or
 ; nil at the end) and keys with KEY (one answering the next key's byte,
 ; waited for, or nil at the end; the terminal shows the key, as a KIM's
 ; does, and the machine's column does not count it)
@@ -87,7 +88,10 @@
                    (crt-make (dialect get (lit screen-rows)) (dialect get (lit width)) (dialect get (lit screen-attr)))
                    ())))
         (m set! (lit crt) crt)
-        (m set! (lit out) (if (null? crt) out (fn (_ text) (crt-write! crt text) (out text)))))
+        (m set! (lit line-before) ())
+        (m set! (lit out)
+          (if (null? crt) (fn (_ text) (%bx-line-before! m text) (out text))
+            (fn (_ text) (crt-write! crt text) (out text)))))
       ; the screen's mode, 0 for text, its pixels in a graphics mode, and
       ; the last point drawn (GRPACX, GRPACY)
       (m set! (lit mode) 0)
@@ -1249,21 +1253,45 @@
             (%bx-set! m target v))))
       targets)))
 
+; The text on the terminal's line before the cursor, which a line read
+; there is drawn after: the screen's cells, or with no screen the texts
+; written since the last new line, m 'line-before, the last first
+(def %bx-line-before
+  (fn (_ m)
+    (let ((crt (m get (lit crt))))
+      (if (null? crt) (Str8 join "" (List reverse (m get (lit line-before))))
+        (bytes->str (List take (crt-col crt) (crt-line-bytes crt (crt-row crt))))))))
+
+; TEXT written to a terminal with no screen's cells, what follows its last
+; new line or return kept
+(def %bx-line-before!
+  (fn (_ m text)
+    (let ((n (str-byte-len text)))
+      (let ((go (fn (self i)
+                  (match
+                    ((int= i 0) (m set! (lit line-before) (pair text (m get (lit line-before)))))
+                    ((or (int= (str-byte-ref text (int- i 1)) 10) (int= (str-byte-ref text (int- i 1)) 13))
+                      (m set! (lit line-before) (if (int= i n) () (list (bytes->str (List map (fn (_ k) (str-byte-ref text k)) (List range i n)))))))
+                    (#t (self (int- i 1)))))))
+        (go n)))))
+
 ; LINE, a line typed, as the terminal showed it with its newline: written
-; to the screen's cells too, the terminal having shown it already
+; to the screen's cells too, the terminal having shown it already, or with
+; no screen the next text begins a line
 (def %bx-echoed
   (fn (_ m line)
     (let ((crt (m get (lit crt))))
-      (unless (or (null? crt) (null? line))
-        (crt-write! crt line)
-        (crt-write! crt "\n")))
+      (match
+        ((null? crt) (m set! (lit line-before) ()))
+        ((null? line) ())
+        (#t (do (crt-write! crt line) (crt-write! crt "\n")))))
     line))
 
 ; A line typed in answer, which the terminal shows with its newline
 (def %bx-reply
   (fn (_ m prompt)
     (%bx-out m prompt)
-    (let ((line (%bx-echoed m ((m get (lit in))))))
+    (let ((line (%bx-echoed m ((m get (lit in)) (%bx-line-before m)))))
       (%bx-nulls m)
       line)))
 
@@ -3310,6 +3338,7 @@
                 (if (null? ts)
                   (do (when extra (%bx-out m (%bx-dialect m (lit extra-text))) (%bx-newline m)) ())
                   (let ((k ((m get (lit key)))))
+                    (when (and (null? (m get (lit crt))) (not (null? k))) (%bx-line-before! m (bytes->str (list k))))
                     (if (null? k) (lit end)
                       (if (%bx-string-name? m (List second (first ts)))
                         (do (%bx-set! m (first ts) (%bx-text (list k)))
@@ -4352,7 +4381,7 @@
                 (let ((prompt (basic-boot-prompt m)))
                   (unless (null? prompt)
                     (%bx-out m prompt)
-                    (basic-boot-answer! m (%bx-echoed m ((m get (lit in)))))
+                    (basic-boot-answer! m (%bx-echoed m ((m get (lit in)) (%bx-line-before m))))
                     (self))))))
       (go))))
 
